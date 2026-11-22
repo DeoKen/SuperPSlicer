@@ -910,6 +910,8 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
             if (piece.area() < tiny_area)
                 continue;
             double  front_length = 0, closing_length = 0;
+            // Directions of the closing fronts, sum of step * n n^T (see the slanted hole test below).
+            double  nxx = 0, nxy = 0, nyy = 0;
             Polygons across;
             Polygon contour = piece.contour;
             contour.make_counter_clockwise();
@@ -948,6 +950,9 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
                         }
                     if (closes) {
                         closing_length += step;
+                        nxx += step * normal.x() * normal.x();
+                        nxy += step * normal.x() * normal.y();
+                        nyy += step * normal.y() * normal.y();
                         const Point end((from.cast<double>() + normal * hit).cast<coord_t>());
                         const Vec2d  side = d * (0.5 * step + double(nozzle));
                         Polygon band(Points{ Point((p - side).cast<coord_t>()), Point((p + side).cast<coord_t>()),
@@ -959,7 +964,21 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
             }
             // At least 1 mm of it: raised lettering 0.4 mm off a wall has tiny arches inside its letters (user, 2026-11-16:
             // leave those alone).
-            if (front_length > 0 && closing_length >= 0.5 * front_length && closing_length >= scale_(1.)) {
+            // Only holes close to horizontal (user, 2026-11-21, ExitModule_+Y: a 6 mm hole rising at about 25 degrees was cut
+            // into ragged ends, slivers and a pocket closed by a bridge; "leave slanted holes alone"). The fronts of a
+            // horizontal hole or an arch all face across it (their normals along one line, both ways); the top end of a
+            // slanted hole's section (an ellipse moving along the hole every layer) is a front fanning around the end. Spread
+            // of the normals = smaller / larger eigenvalue of the sum of n n^T: 0 for a horizontal hole, 0.1 for a 6 mm hole
+            // rising at about 8 degrees (0.16 at 10, 0.5 at 20, 0.8 at 25); past about 55 degrees nothing sticks out past the
+            // slope.
+            bool slanted = false;
+            if (closing_length > 0) {
+                const double trace = nxx + nyy;
+                const double root  = std::sqrt(std::max(0., 0.25 * (nxx - nyy) * (nxx - nyy) + nxy * nxy));
+                const double large = 0.5 * trace + root, small = 0.5 * trace - root;
+                slanted = large > 0 && small > 0.1 * large;
+            }
+            if (! slanted && front_length > 0 && closing_length >= 0.5 * front_length && closing_length >= scale_(1.)) {
                 append(zones[i], offset_ex(piece, float(nozzle)));
                 append(zones[i], union_ex(across));
             }

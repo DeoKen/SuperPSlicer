@@ -1950,6 +1950,17 @@ them the layer is left as sliced):
   inside its letters, left alone: user, 2026-11-16, `Raiser.stl`). The overhang and those lines are the zone. (First done with a closing
   of the layer's outline, which leaked out of the open ends of a tunnel: only the top of arches was cut, user's
   screenshot 2026-11-16.)
+  **Only holes close to horizontal** (user, 2026-11-21: "leave slanted holes alone"): the fronts of a horizontal hole or
+  an arch all face across it, their normals along one line (both ways); the top end of a slanted hole's section (an
+  ellipse moving along the hole every layer) is a front fanning around the end. Per overhang piece, the spread of the
+  normals of its closing fronts (smaller / larger eigenvalue of the sum of step x n n^T) must be at most 0.1: about 8
+  degrees for a 6 mm hole (0.16 at 10 degrees, 0.5 at 20, 0.8 at 25; past about 55 degrees nothing sticks out past the
+  slope). Found on the user's `ExitModule_+Y` (a 6 mm hole, stepping to 3.6 mm, rising at about 25 degrees from a face of
+  a block tilted 20 degrees): the cut gave ragged hole ends with broken overhang perimeter pieces, slivers printed as
+  small loops beside the hole and a pocket over its top closed by a 3 mm bridge; now its layers are as sliced. The
+  layer where a slanted hole's mouth in a vertical face closes over can still be trimmed a little (its two horns face
+  each other like an arch: 0.4 mm2 in the test). This also left a debossed letter B on the user's
+  `CenterSupport_A_B` as sliced (its curves were cut on two layers before).
 - a dome: an enclosed hole of the layer below that the layer narrows all around (3/4 of its edge or more), in a run of
   narrowing layers whose steps grow (largest at least 1.5 x the median, the last step of a run of 3 or more left out).
   A countersink narrows by the same step every layer (a cone), a counterbore or a blind pocket in one step: not domes.
@@ -2038,7 +2049,9 @@ mushroom, counterbore, staircase, blind pocket, ledge round a corner and a block
 layer; since 2026-11-16 (holes only) also as sliced: 30 and 45 degree chamfers, 5 degree slope, a column flaring out, a
 U-slot whose walls lean in, slope then ledge, ledge then chamfer, fillet into a ceiling, the slot with a flat groove left
 and a slope right, and a countersink; a 60 degree slope not cut, a 0.25 mm lip trimmed on one layer at most; round and
-pointed arch tunnels cut. Pictures of every case and of SideSupport_A's slot, sliced with the user's `.2 .4voron` profile
+pointed arch tunnels cut. "A slanted hole is left as sliced": a 50 x 20 x 32 mm block minus a 6 mm cylinder rising at 25
+degrees (CGAL boolean in the test), every layer within 0.5 mm2 of the model with 35 % (cut, its layers differed by 1.4 to
+3.5 mm2). Pictures of every case and of SideSupport_A's slot, sliced with the user's `.2 .4voron` profile
 (grey = sliced without the cut): `Stuff/Overhangs cut cases/` (2026-11-15, from before "holes only": the chamfers and
 slopes shown cut there are now as sliced).
 Manual: `Stuff/overhang_test.stl` at 50 %: the 12 mm hole narrows by 0.40 mm per layer and closes with a 6.3 mm bridge

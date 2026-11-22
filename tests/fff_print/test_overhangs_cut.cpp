@@ -14,6 +14,8 @@
 #include "libslic3r/ExtrusionEntity.hpp"
 #include "libslic3r/ExtrusionEntityCollection.hpp"
 #include "libslic3r/Format/OBJ.hpp"
+#include "libslic3r/Geometry.hpp"
+#include "libslic3r/MeshBoolean.hpp"
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
@@ -453,6 +455,48 @@ TEST_CASE("Overhangs cut: a chamfer under a box hanging off a wall is not a hole
     }
     // The model is as described: the pocket is a hole of the layers.
     CHECK(pocket);
+}
+
+TEST_CASE("Overhangs cut: a slanted hole is left as sliced", "[OverhangsCut]") {
+    // User, 2026-11-21 (ExitModule_+Y): a 6 mm hole rising at about 25 degrees was cut into ragged ends, slivers and a pocket
+    // closed by a bridge; only holes close to horizontal are cut. Model: a 50 x 20 x 32 mm block, a 6 mm hole along X rising
+    // at 25 degrees, through both X faces; in the middle layers the hole is an enclosed ellipse moving along X, above them it
+    // is open at the -X face.
+    TriangleMesh block(its_make_cube(50., 20., 32.));
+    TriangleMesh hole(its_make_cylinder(3., 80., 2. * PI / 64.));
+    const double tilt = 25. * PI / 180.;
+    const Vec3d  dir(- std::cos(tilt), 0., std::sin(tilt));
+    const Vec3d  start = Vec3d(45., 10., 6.) - 20. * dir;
+    hole.transform(Geometry::assemble_transform(start, Vec3d(0., - (0.5 * PI - tilt), 0.)));
+    MeshBoolean::cgal::minus(block, hole);
+    std::vector<std::vector<ExPolygons>> layers;
+    for (const char *slope : { "0", "35%" }) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({ { "layer_height", "0.2" }, { "first_layer_height", "0.2" }, { "nozzle_diameter", "0.4" },
+                                        { "perimeters", "2" }, { "fill_density", "15%" }, { "overhangs_max_slope", slope } });
+        Print print;
+        Model model;
+        Test::init_print({ block }, print, model, config);
+        print.process();
+        layers.emplace_back();
+        for (const Layer *layer : print.objects().front()->layers())
+            layers.back().push_back(layer->lslices);
+    }
+    REQUIRE(layers[0].size() == layers[1].size());
+    const auto mm2 = [](const auto &polys) { return Slic3r::area(polys) / (scale_(1.) * scale_(1.)); };
+    bool enclosed = false, overhang = false;
+    for (size_t i = 1; i < layers[0].size(); ++ i) {
+        for (const ExPolygon &island : layers[0][i])
+            enclosed |= ! island.holes.empty();
+        // The model: the hole moves by about 0.43 mm per layer, past the slope.
+        overhang |= mm2(diff_ex(layers[0][i], offset_ex(layers[0][i - 1], float(scale_(0.17))))) > 0.3;
+        INFO("layer " << i);
+        // As sliced; the layer where the hole's mouth on the +X face closes over (its two horns face each other like an
+        // arch) is trimmed by about 0.4 mm2. Cut, the layers of the moving ellipse differed by 1.4 to 3.5 mm2 each.
+        CHECK(mm2(xor_ex(layers[0][i], layers[1][i])) < 0.5);
+    }
+    CHECK(enclosed);
+    CHECK(overhang);
 }
 
 TEST_CASE("Overhangs cut: an object that slices to nothing", "[OverhangsCut]") {
