@@ -66,6 +66,7 @@ Contents:
 47. [Arachne: classic outer wall](#47-arachne-classic-outer-wall)
 48. [Solid infill in tiles](#48-solid-infill-in-tiles)
 49. [Fermat spiral solid infill](#49-fermat-spiral-solid-infill)
+50. [Progress 0 % at the top of the file](#50-progress-0--at-the-top-of-the-file)
 25. [Testing](#testing)
 
 ---
@@ -2464,6 +2465,23 @@ least 90 % of the length, which winds in over at least 80 % of half of the loops
 crossings but 4 within 3 lines of a crease; L shape, two wide parts with a narrow one between, and a circle are filled too; strips of 2 to 6 lines at several angles, rings and a hexagon with a hole have no gap over 0.3 mm2; lines
 narrower than the layer height don't stop the slicing. Checked on 2938 bottom layers (two angles each) from models, projects and
 G-code files: 3 of 5692 filled areas have a gap over 0.3 mm2 (0.48 at most), nothing outside. Not test-printed yet.
+
+---
+
+## 50. Progress 0 % at the top of the file
+
+**What it does.** If the progress is reported by `M73`, the G-code file starts with `M73 P0`, before the header and the start
+G-code. Until the first `M73`, printers show the position in the file: the progress went up while heating and purging and then
+back to 0 %. No setting of its own.
+
+**When.** With "Supports remaining times" (`remaining_times`): stock's first line `M73 P0 R<minutes>` moved from the end of the
+header to the top. Without it, if the custom start, filament start, before layer change or after layer change G-code contains
+`M73` (comments don't count): `M73 P0`. Otherwise the G-code is unchanged. The end G-code alone doesn't count: the progress
+would stay at 0 % for the whole print.
+
+**How it works.** `custom_gcode_has_m73()` and the start of `_do_export()` in `GCode.cpp`.
+
+**How to test.** `fff_print_tests "[M73Start]"`.
 
 ---
 

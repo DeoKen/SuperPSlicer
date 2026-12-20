@@ -54,6 +54,7 @@
 #include <chrono>
 #include <math.h>
 #include <optional>
+#include <regex>
 #include <string>
 #include <string_view>
 
@@ -1091,6 +1092,21 @@ static std::string seam_placer_cache_key(const Print &print)
     return key.str();
 }
 
+// Does the custom G-code at the start or at the layer changes report the progress by M73? Comments don't count.
+static bool custom_gcode_has_m73(const PrintConfig &config)
+{
+    auto has_m73 = [](const std::string &gcode) {
+        static const std::regex m73("(^|[^A-Za-z0-9_])M73([^0-9]|$)");
+        std::istringstream lines(gcode);
+        for (std::string line; std::getline(lines, line);)
+            if (std::regex_search(line.substr(0, line.find(';')), m73))
+                return true;
+        return false;
+    };
+    return has_m73(config.start_gcode.value) || has_m73(config.before_layer_gcode.value) || has_m73(config.layer_gcode.value) ||
+        std::any_of(config.start_filament_gcode.values.begin(), config.start_filament_gcode.values.end(), has_m73);
+}
+
 void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
 {
     const bool export_to_binary_gcode = print.full_print_config().option<ConfigOptionBool>("binary_gcode")->value;
@@ -1256,6 +1272,13 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
             check_bed_keep_out(print, this->m_bed_keep_out);
     }
 
+    // Progress 0 % as the very first line (stock: after the header), so that the printer doesn't show the position in the file
+    // until the first M73. With remaining_times the line gets the remaining time too.
+    if (print.config().remaining_times.value)
+        file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::First_Line_M73_Placeholder).c_str());
+    else if (custom_gcode_has_m73(print.config()))
+        file.write("M73 P0\n");
+
     if (!export_to_binary_gcode) {
         // Write information on the generator.
         file.write_format("; %s\n", Slic3r::header_slic3r_generated().c_str());
@@ -1317,10 +1340,6 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
         }
         print.throw_if_canceled();
     }
-
-    // adds tags for time estimators
-    if (print.config().remaining_times.value)
-        file.write_format(";%s\n", GCodeProcessor::reserved_tag(GCodeProcessor::ETags::First_Line_M73_Placeholder).c_str());
 
     // Starting now, the G-code find / replace post-processor will be enabled.
     file.find_replace_enable();
