@@ -230,6 +230,28 @@ static ConstPrintObjectPtrs get_top_level_objects_with_brim(const Print &print, 
             }
         }
     }
+
+    // Fork fix: the union above keeps no point of an object between two others in an exactly aligned row (touching objects, e.g. the
+    // frames of the adaptive PA calibration, user 2026-12-19): it got no brim. An object not found with a part of an island outside
+    // of the islands of all the others is top level too.
+    std::vector<BoundingBox> island_boxes;
+    island_boxes.reserve(islands.size());
+    for (const Polygon &poly : islands)
+        island_boxes.emplace_back(get_extents(poly));
+    for (size_t i = 0; i < islands.size(); ++ i) {
+        const PrintObject *object = island_to_object[i];
+        if (processed_objects_idx.find(object->id().id) != processed_objects_idx.end())
+            continue;
+        Polygons others;
+        for (size_t j = 0; j < islands.size(); ++ j)
+            if (island_to_object[j] != object && island_boxes[j].overlap(island_boxes[i]))
+                others.emplace_back(islands[j]);
+        // Not a sliver of the round-off.
+        if (! opening(diff(Polygons{ islands[i] }, others), scaled<float>(0.01)).empty()) {
+            top_level_objects_with_brim.emplace_back(object);
+            processed_objects_idx.insert(object->id().id);
+        }
+    }
     return top_level_objects_with_brim;
 }
 

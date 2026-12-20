@@ -211,6 +211,36 @@ TEST_CASE("Brim ears: max angle", "[BrimSS]") {
     CHECK(! slice_brim({ cube() }, config_with({ { "brim_ears", true }, { "brim_ears_max_angle", 100 } })).parsed.moves.empty());
 }
 
+// User 2026-12-19: objects touching in an exactly aligned row, the middle ones have no point of their own on the outline of the row
+// and got no brim.
+TEST_CASE("Brim around touching objects in a row", "[BrimSS]") {
+    const DynamicPrintConfig config = config_with({});
+    Model model;
+    for (int i = 0; i < 5; ++ i) {
+        ModelObject *object = model.add_object();
+        object->name = "cube " + std::to_string(i);
+        object->add_volume(TriangleMesh(its_make_cube(20., 20., 2.)));
+        object->add_instance()->set_offset(Vec3d(50. + 20. * i, 100., 0.));
+    }
+    Print print;
+    print.apply(model, config);
+    print.validate();
+    const Parsed parsed = parse(gcode(print), config.opt_float("first_layer_height"));
+    const std::vector<BoundingBoxf> boxes = object_boxes(print);
+    REQUIRE(boxes.size() == 5);
+    for (size_t i = 0; i < boxes.size(); ++ i) {
+        INFO("cube " << i);
+        // Brim lines crossing the middle of the cube, in front of and behind it.
+        const double x = boxes[i].center().x();
+        size_t front = 0, back = 0;
+        for (const BrimMove &m : parsed.moves)
+            if (std::min(m.from.x(), m.to.x()) < x && std::max(m.from.x(), m.to.x()) > x)
+                ++ (m.from.y() < boxes[i].center().y() ? front : back);
+        CHECK(front >= 8);
+        CHECK(back >= 8);
+    }
+}
+
 TEST_CASE("Brim per object: brims not merged", "[BrimSS]") {
     // Two objects closer than twice the brim width: the plate brim merges their brims.
     auto runs_touching_both = [](const Sliced &s) {

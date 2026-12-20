@@ -939,6 +939,108 @@ TEST_CASE("Adaptive PA calibration frames share a border", "[AdaptivePACalibrati
     }
 }
 
+// The whole plate as the dialog makes it: the frames of the layout (shared borders) and their walls, sliced.
+// Every frame has its brim, none of it inside a frame (user 2026-12-19: 25000 + 50500 at 30 / 165 / 300, no brim along the middle
+// frames, strips of it between the chevrons). With APA_PLATE_CONFIG = <.ini>: those settings instead.
+TEST_CASE("Adaptive PA calibration plate: the brim around the row of frames", "[AdaptivePACalibration]") {
+    DynamicPrintConfig config = test_config();
+    // The user's bed, shrinkage, widths and layers: the frames end up exactly aligned (they don't with other widths).
+    config.set_deserialize_strict({ { "bed_shape", "0x0,350x0,350x350,0x350" }, { "bed_keep_out_zones", "0,0,40,40;310,0,350,40" },
+                                    { "filament_shrinkage_compensation_xy", "0.13%" }, { "layer_height", "0.2" }, { "first_layer_height", "0.24" },
+                                    { "extrusion_width", "0.4" }, { "first_layer_extrusion_width", "0.4" }, { "perimeter_extrusion_width", "0.4" },
+                                    { "external_perimeter_extrusion_width", "0.4" }, { "klipper_minimum_cruise_ratio", "0.5" } });
+    PressureCalibrationSettings settings;
+    settings.line_ratio         = 100.;
+    settings.layer_height       = 0.2;
+    settings.first_layer_height = 0.24;
+    if (const char *ini = std::getenv("APA_PLATE_CONFIG"); ini != nullptr) {
+        config = DynamicPrintConfig::full_print_config();
+        config.load(ini, ForwardCompatibilitySubstitutionRule::Enable);
+        settings.line_ratio         = 100.;
+        settings.layer_height       = config.opt_float("layer_height");
+        settings.first_layer_height = config.get_abs_value("first_layer_height", settings.layer_height);
+    }
+    pressure_calibration_apply_settings(config, settings);
+    pressure_calibration_print_config(config);
+    const bool turn = GENERATE(false, true);
+    CAPTURE(turn);
+    std::vector<PressureCalibrationTest> tests;
+    std::vector<Vec2d>                   sizes;
+    std::vector<int>                     groups;
+    for (const double acceleration : { 25000., 50500. })
+        for (const double speed : { 30., 165., 300. }) {
+            PressureCalibrationTest test;
+            test.values       = pressure_calibration_values(0., 0.05, 0.001);
+            test.speed        = speed;
+            test.acceleration = acceleration;
+            test.side_length  = adaptive_pa_side_length(config, speed, acceleration, 20.);
+            sizes.emplace_back(pressure_calibration_frame_size(config, settings, test, tests.size() % 3 + 1));
+            groups.push_back(acceleration > 30000. ? 1 : 0);
+            tests.emplace_back(std::move(test));
+        }
+    const BoundingBoxf bed(config.opt<ConfigOptionPoints>("bed_shape")->values);
+    const std::vector<CalibrationPlacement> places = calibration_layout(sizes, bed, BedKeepOut::parse(config.opt_string("bed_keep_out_zones")),
+        PRESSURE_CALIBRATION_BRIM_WIDTH, turn, 1, groups, pressure_calibration_frame_border(config));
+    REQUIRE(places.size() == tests.size());
+    Model model;
+    std::vector<ModelObject*> frames;
+    for (size_t i = 0; i < tests.size(); ++ i) {
+        ModelObject *frame = load_base(model);
+        REQUIRE(pressure_calibration_build(*frame, config, settings, tests[i], i % 3 + 1, resources()));
+        std::vector<ModelObject*> walls;
+        for (size_t k = 0; k < pressure_calibration_wall_objects(settings, tests[i]); ++ k)
+            walls.emplace_back(load_base(model));
+        ModelInstance *inst = frame->instances.front();
+        Geometry::Transformation trafo = inst->get_transformation();
+        trafo.set_rotation(Vec3d(0., 0., places[i].turned ? 0.5 * PI : 0.));
+        inst->set_transformation(trafo);
+        frame->invalidate_bounding_box();
+        const BoundingBoxf3 bb = frame->instance_bounding_box(0);
+        inst->set_offset(inst->get_offset() + Vec3d(places[i].position.x() - bb.min.x(), places[i].position.y() - bb.min.y(), 0.));
+        frame->invalidate_bounding_box();
+        for (ModelObject *wall : walls)
+            wall->instances.front()->set_transformation(inst->get_transformation());
+        pressure_calibration_build_walls(walls, config, settings, tests[i], i % 3 + 1);
+        frames.push_back(frame);
+    }
+    pressure_calibration_share_borders(frames);
+    for (ModelObject *object : model.objects)
+        object->ensure_on_bed();
+    Print print;
+    print.apply(model, config);
+    print.validate();
+    print.process();
+
+    // The frames on the first layer, on the bed.
+    ExPolygons outlines;
+    for (const PrintObject *object : print.objects())
+        if (object->config().brim_type.value == btOuterOnly && object->config().brim_width.value > 0.) {
+            ExPolygons f;
+            for (const LayerRegion *region : object->layers().front()->regions())
+                append(f, to_expolygons(region->slices().surfaces));
+            f = union_ex(f);
+            REQUIRE(f.size() == 1);
+            CHECK(f.front().holes.size() == 1);
+            f.front().translate(object->instances().front().shift);
+            append(outlines, f);
+        }
+    REQUIRE(outlines.size() == tests.size());
+    Polygons contours;
+    for (const ExPolygon &p : outlines)
+        contours.emplace_back(p.contour);
+    Polylines lines;
+    print.brim().collect_polylines(lines);
+    CHECK(unscaled(total_length(intersection_pl(lines, shrink(contours, scaled<float>(0.1))))) < 1.);
+    // The brim covers the ring of the brim width around the row (its rounded corners and the edge lines aside).
+    const Polygons ring    = diff(offset(contours, scaled<float>(PRESSURE_CALIBRATION_BRIM_WIDTH - 0.6)), offset(contours, scaled<float>(0.01)));
+    Polygons       covered;
+    for (const Polyline &l : lines)
+        polygons_append(covered, offset(l, scaled<float>(0.3)));
+    const double missing = area(diff(ring, covered));
+    INFO("missing " << missing * SCALING_FACTOR * SCALING_FACTOR << " of " << area(ring) * SCALING_FACTOR * SCALING_FACTOR << " mm2");
+    CHECK(missing < 0.01 * area(ring));
+}
+
 TEST_CASE("Adaptive PA results", "[AdaptivePACalibration]") {
     // Two prints of the 0.4 nozzle (1500 and 6000, 3 tests each in the order of their frames) and one of the 0.6 nozzle.
     const std::vector<AdaptivePATest> kept_in {

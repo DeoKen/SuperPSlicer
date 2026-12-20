@@ -466,6 +466,10 @@ includes the gap). Brim inside holes (`brim_inside_holes`) is not ported.
   Z-hop) over the fresh brim. `order_brim_pieces_by_area()` prints each separate part of the brim area completely
   (rings in the same order as before), then the nearest next part: 182 travels (1.7 m) on that plate. Brims made of
   whole loops only keep the stock order.
+- Touching objects in a row (fork fix of a stock bug, 2026-12-19): `get_top_level_objects_with_brim()` finds the outermost
+  objects by the points left on the outline of all objects together. An object between two others in an exactly aligned row
+  has no point left there: it was taken for an object inside another one, so it got no outer brim, and pieces of its brim in
+  the holes of its neighbours. An object with a part outside of all the others now always counts as outermost.
 
 **How to test.** `fff_print_tests "[BrimSS]"`: ears only near the corners of a cube for both patterns, all four corners,
 less brim than a full brim; no brim run shorter than 1 mm or ending in a short sharp piece (cube, V, L with ears);
@@ -2169,6 +2173,8 @@ feature). Step 1 of the port (user, 2026-11-01): the calibration and the model s
     reported a G-code path conflict), so it prints once and each frame stays a ring (cut from the
     left border instead, the frame would be open and its brim would run between the chevrons); the numbers keep at least a
     border and half a nozzle from the tab's outer edge. The rows touch (a top and a bottom border, which can't be cut). The
+    brim runs around the whole row (before 2026-12-19 the middle frames of a row could have none, with strips of it between the
+    chevrons: section 11, touching objects). The
     packed layout has the frames touching; "Turn frames 90° to fit
     more on a plate" (default on; the arms stay at ±45°, one motor each on a CoreXY, the same test). Of the layouts with the
     fewest beds the tidiest (user 2026-11-05: "on a single accel test they should still be organized nicely"): rows in test
