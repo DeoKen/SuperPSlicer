@@ -32,6 +32,7 @@
 #include "FillPlanePath.hpp"
 #include "FillLine.hpp"
 #include "FillRectilinear.hpp"
+#include "FillTiled.hpp"
 #include "FillAdaptive.hpp"
 #include "FillLightning.hpp"
 #include "FillEnsuring.hpp"
@@ -68,6 +69,11 @@ Fill* Fill::new_from_type(const InfillPattern type)
     case ipLightning:           return new FillLightning::Filler();
     case ipEnsuring:            return new FillEnsuring();
     case ipZigZag:              return new FillZigZag();
+    case ipBasketWeave:
+    case ipHerringbone:
+    case ipTumblingBlocks:
+    case ipSunburst:
+    case ipVoronoi:             return new FillTiled(type);
     default: throw Slic3r::InvalidArgument("unknown type");
     }
 }

@@ -4243,7 +4243,7 @@ const SmallAreaFlowModel* GCodeGenerator::small_area_flow_model(const ExtrusionR
         return nullptr;
     if (role == ExtrusionRole::TopSolidInfill) {
         const InfillPattern pattern = m_config.top_fill_pattern.value;
-        if (pattern != ipRectilinear && pattern != ipAlignedRectilinear && pattern != ipMonotonic && pattern != ipMonotonicLines)
+        if (pattern != ipRectilinear && pattern != ipAlignedRectilinear && pattern != ipMonotonic && pattern != ipMonotonicLines && ! is_tiled_infill(pattern))
             return nullptr;
     } else if (role != ExtrusionRole::SolidInfill)
         return nullptr;

@@ -107,8 +107,16 @@ enum InfillPattern : int {
     ipLightning,
     ipEnsuring,
     ipZigZag,
+    // Fork: solid infill in tiles, see FillTiled.
+    ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi,
     ipCount,
 };
+
+// Solid infill patterns made of tiles with straight lines (FillTiled).
+inline bool is_tiled_infill(const InfillPattern pattern)
+{
+    return pattern == ipBasketWeave || pattern == ipHerringbone || pattern == ipTumblingBlocks || pattern == ipSunburst || pattern == ipVoronoi;
+}
 
 enum class IroningType {
     TopSurfaces,
@@ -763,6 +771,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionFloatOrPercent,       internal_bridge_speed))
     ((ConfigOptionEnum<InfillPattern>,  top_fill_pattern))
     ((ConfigOptionEnum<InfillPattern>,  bottom_fill_pattern))
+    ((ConfigOptionFloat,                solid_infill_tile_size))
     ((ConfigOptionFloatOrPercent,       external_perimeter_extrusion_width))
     ((ConfigOptionFloatOrPercent,       external_perimeter_speed))
     ((ConfigOptionBool,                 enable_dynamic_overhang_speeds))

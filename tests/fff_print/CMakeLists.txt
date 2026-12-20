@@ -24,6 +24,7 @@ add_executable(${_TEST_NAME}_tests
 	test_scarf_near_overhangs.cpp
 	test_aux_fan.cpp
 	test_infill_direction.cpp
+	test_tiled_infill.cpp
 	test_feature_gcode.cpp
 	test_small_perimeter.cpp
 	test_hole_compensation.cpp

@@ -140,6 +140,9 @@ public:
 
     virtual bool is_self_crossing() = 0;
 
+    // Line spacing of every polyline returned by the last fill_surface(), if the polylines don't all use this->spacing.
+    virtual const std::vector<coordf_t>* polyline_spacings() const { return nullptr; }
+
     // Return true if infill has a consistent pattern between layers.
     virtual bool has_consistent_pattern() const { return false; }
 

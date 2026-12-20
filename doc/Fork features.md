@@ -64,6 +64,7 @@ Contents:
 40. [The other form of a value or percentage next to the field](#40-the-other-form-of-a-value-or-percentage-next-to-the-field)
 45. [Adaptive pressure advance calibration](#45-adaptive-pressure-advance-calibration)
 47. [Arachne: classic outer wall](#47-arachne-classic-outer-wall)
+48. [Solid infill in tiles](#48-solid-infill-in-tiles)
 25. [Testing](#testing)
 
 ---
@@ -2397,6 +2398,39 @@ classic, run `python Stuff/arachne_wall_test_measure.py <the three G-codes>`: A/
 ## Testing
 
 - Build and run all tests: see CLAUDE.md. `ctest -C Release --output-on-failure` in `build\`, or a single test program,
+## 48. Solid infill in tiles
+
+**What it does.** Five new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
+into tiles and each tile is filled with straight monotonic lines in its own direction. It stays flat and completely filled;
+the tiles show because the lines reflect the light differently. Only the visible top / bottom layer, as the other top /
+bottom patterns; the solid infill below and the bridges are the same as with Monotonic.
+
+| Pattern | Value | Tiles | Line directions |
+|---|---|---|---|
+| Basket Weave | `basketweave` | squares | 0 / 90 degrees |
+| Herringbone | `herringbone` | planks, 3 times as long as wide | along the plank, 0 / 90 degrees |
+| Tumbling Blocks | `tumblingblocks` | rhombi, 3 of them look like a cube | 30 / 90 / 150 degrees |
+| Sunburst | `sunburst` | 16 wedges around a 16-sided center, at the center of the object | along one border of / across the wedge, alternating |
+| Voronoi Shards | `voronoi` | random cells, always the same ones | 5 directions +- 8 degrees |
+
+**Settings.** `solid_infill_tile_size` (mm, default 12, 3-200; "Tile size" next to the patterns, greyed out without a tile
+pattern): side of the square / rhombus, length of the plank, diameter of the center of the sunburst, average size of a shard.
+Tiles less than 4-6 lines wide are enlarged. The directions above are relative to the solid infill direction
+(`solid_infill_direction`, or the fill angle): with the default 45 degrees the squares stand on a corner, set 0 for straight
+ones. The pattern doesn't turn from layer to layer (as Aligned Rectilinear). Stock PrusaSlicer doesn't know the new values.
+
+**How it works.** `Fill/FillTiled.*`: `make_tiles()` makes the tiles around the center of the object, the surface is cut with
+them and each part is filled by the code of Monotonic. Every tile fits its line spacing between its borders, so the flow is set
+per tile (`Fill::polyline_spacings()`). Strips narrower than 2.5 lines cut off by the outline, and parts of a tile narrower than
+1.5 lines, are split between the neighbors in front of them. Where lines end at a slanted border, they overlap it just enough
+(a quarter of a line at most) to print the area of the tile. The next tile is the one starting closest to the end of
+the last; tiles are never printed backwards. Small area flow compensation (section 17) applies to these patterns too.
+
+**How to test.** `fff_print_tests "[TiledInfill]"`: the tiles cover the plane once; printed and uncovered area within 3 % of
+Monotonic on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); same on every layer; directions in the G-code. Not test-printed yet.
+
+---
+
   e.g. `build\tests\fff_print\Release\fff_print_tests.exe "[FanMover]"` (run it with `build\` as working directory).
 - **Golden test** (`fff_print_tests "[Golden]"`): slices 4 models with PrusaSlicer defaults and with a Klipper config, and
   compares with the stock PrusaSlicer G-code in `tests/data/golden` (made by stock 2.9.6; for 2.9.7 its new key

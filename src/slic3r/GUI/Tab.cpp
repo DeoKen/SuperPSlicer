@@ -1801,7 +1801,7 @@ void TabPrint::build()
         // Rows grouped as in SuperSlicer.
         append_labelled_line(optgroup, L("Sparse infill"), { { "fill_density", L("Density") }, { "fill_pattern", L("Pattern") } }, category_path + "fill-density", -1);
         append_labelled_line(optgroup, L("Infill anchor"), { { "infill_anchor", L("Length") }, { "infill_anchor_max", L("Maximum") } }, category_path + "fill-pattern", -1);
-        append_labelled_line(optgroup, L("Solid infill pattern"), { { "top_fill_pattern", L("Top") }, { "bottom_fill_pattern", L("Bottom") } }, category_path + "top-fill-pattern", -1);
+        append_labelled_line(optgroup, L("Solid infill pattern"), { { "top_fill_pattern", L("Top") }, { "bottom_fill_pattern", L("Bottom") }, { "solid_infill_tile_size", L("Tile size") } }, category_path + "top-fill-pattern", -1);
 
         optgroup = page->new_optgroup(L("Ironing"));
         category_path = "ironing_177488#";

@@ -147,7 +147,12 @@ static const t_config_enum_values s_keys_map_InfillPattern {
     { "adaptivecubic",      ipAdaptiveCubic },
     { "supportcubic",       ipSupportCubic },
     { "lightning",          ipLightning },
-    { "zigzag",             ipZigZag }
+    { "zigzag",             ipZigZag },
+    { "basketweave",        ipBasketWeave },
+    { "herringbone",        ipHerringbone },
+    { "tumblingblocks",     ipTumblingBlocks },
+    { "sunburst",           ipSunburst },
+    { "voronoi",            ipVoronoi }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
@@ -1525,7 +1530,12 @@ void PrintConfigDef::init_fff_params()
         { "concentric",         L("Concentric") },
         { "hilbertcurve",       L("Hilbert Curve") },
         { "archimedeanchords",  L("Archimedean Chords") },
-        { "octagramspiral",     L("Octagram Spiral") }
+        { "octagramspiral",     L("Octagram Spiral") },
+        { "basketweave",        L("Basket Weave") },
+        { "herringbone",        L("Herringbone") },
+        { "tumblingblocks",     L("Tumbling Blocks") },
+        { "sunburst",           L("Sunburst") },
+        { "voronoi",            L("Voronoi Shards") }
     });
 
     // solid_fill_pattern is an obsolete equivalent to top_fill_pattern/bottom_fill_pattern.
@@ -1540,6 +1550,19 @@ void PrintConfigDef::init_fff_params()
     def->enum_def = Slic3r::clonable_ptr<Slic3r::ConfigOptionEnumDef>(def_top_fill_pattern->enum_def->clone());
     def->aliases = def_top_fill_pattern->aliases;
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipMonotonic));
+
+    def = this->add("solid_infill_tile_size", coFloat);
+    def->label = L("Solid infill tile size");
+    def->category = L("Infill");
+    def->tooltip = L("Size of the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst and Voronoi Shards top / bottom "
+                     "fill patterns: the side of a square or rhombus, the length of a herringbone plank (3 times its width), the "
+                     "diameter of the center of the sunburst, the average size of a shard. Smaller tiles have more line ends and "
+                     "print slower. Tiles only a few lines wide are enlarged.");
+    def->sidetext = L("mm");
+    def->min = 3;
+    def->max = 200;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(12));
 
     def = this->add("external_perimeter_extrusion_width", coFloatOrPercent);
     def->label = L("External perimeters");

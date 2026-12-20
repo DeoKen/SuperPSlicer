@@ -30,6 +30,7 @@
 #include "../PerimeterGenerator.hpp"
 #include "FillBase.hpp"
 #include "FillRectilinear.hpp"
+#include "FillTiled.hpp"
 #include "FillLightning.hpp"
 #include "FillEnsuring.hpp"
 #include "libslic3r/Polygon.hpp"
@@ -71,6 +72,8 @@ struct SurfaceFillParams
     float       	angle = 0.f;
     // Don't alternate the angle from layer to layer (rotate_solid_infill_direction off).
     bool            fixed_angle = false;
+    // Tile size in mm of the tiled patterns, zero for the others.
+    double          tile_size = 0.;
     // Is bridging used for this fill? Bridging parameters may be used even if this->flow.bridge() is not set.
     bool 			bridge;
     // Non-negative for a bridge.
@@ -115,6 +118,7 @@ struct SurfaceFillParams
 //		RETURN_COMPARE_NON_EQUAL(overlap);
 		RETURN_COMPARE_NON_EQUAL(angle);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, fixed_angle);
+		RETURN_COMPARE_NON_EQUAL(tile_size);
 		RETURN_COMPARE_NON_EQUAL(density);
 //		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, dont_adjust);
 		RETURN_COMPARE_NON_EQUAL(anchor_length);
@@ -134,6 +138,7 @@ struct SurfaceFillParams
 //				this->overlap 			== rhs.overlap 			&&
 				this->angle   			== rhs.angle   			&&
 				this->fixed_angle		== rhs.fixed_angle		&&
+				this->tile_size			== rhs.tile_size		&&
 				this->bridge   			== rhs.bridge   		&&
 //				this->bridge_angle 		== rhs.bridge_angle		&&
 				this->density   		== rhs.density   		&&
@@ -157,7 +162,8 @@ struct SurfaceFill {
 
 static inline bool fill_type_monotonic(InfillPattern pattern)
 {
-	return pattern == ipMonotonic || pattern == ipMonotonicLines;
+	// The tiles are filled with monotonic lines, the bridges and solid infill below them are the same as with monotonic.
+	return pattern == ipMonotonic || pattern == ipMonotonicLines || is_tiled_infill(pattern);
 }
 
 // Infill angle in radians, as in OrcaSlicer: fill_angle for the sparse infill, solid_infill_direction (-1 = fill_angle)
@@ -204,6 +210,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		                fill_type_monotonic(region_config.top_fill_pattern) ? ipMonotonic : ipRectilinear;
 		        } else if (params.density <= 0)
 		            continue;
+
+		        params.tile_size = is_tiled_infill(params.pattern) ? region_config.solid_infill_tile_size.value : 0.;
 
 		        if (is_bridge) {
 		            params.extrusion_role = surface.surface_type == stInternalBridge ? ExtrusionRole::InternalBridgeInfill : ExtrusionRole::BridgeInfill;
@@ -363,6 +371,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		        // Solid infill, even if marked as internal infill.
 		        params.angle 		= float(region_fill_angle(layerm.region().config(), *layer.object(), true));
 		        params.fixed_angle  = ! layerm.region().config().rotate_solid_infill_direction;
+		        params.tile_size    = 0.;
 		        // calculate the actual flow we'll be using for this infill
 				params.flow = layerm.flow(frSolidInfill);
 		        params.spacing = params.flow.spacing();	        
@@ -547,6 +556,9 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
             fill_ensuring->print_region_config = &m_regions[surface_fill.region_id]->region().config();
         }
 
+        if (is_tiled_infill(surface_fill.params.pattern))
+            dynamic_cast<FillTiled*>(f.get())->tile_size = surface_fill.params.tile_size;
+
         // calculate flow spacing for infill pattern generation
         bool using_internal_flow = ! surface_fill.surface.is_solid() && ! surface_fill.params.bridge;
         double link_max_length = 0.;
@@ -630,6 +642,21 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
                         delete eec;
 
                     thick_polylines.clear();
+                } else if (const std::vector<coordf_t> *spacings = f->polyline_spacings(); spacings != nullptr) {
+                    // Every tile has its line spacing, thus its flow.
+                    assert(spacings->size() == polylines.size());
+                    for (size_t i = 0; i < polylines.size(); ++ i) {
+                        const Flow new_flow = surface_fill.params.flow.with_spacing(float((*spacings)[i]));
+                        Polylines  polyline { std::move(polylines[i]) };
+                        extrusion_entities_append_paths(
+                            eec->entities, std::move(polyline),
+                            ExtrusionAttributes{
+                                surface_fill.params.extrusion_role,
+                                ExtrusionFlow{ new_flow.mm3_per_mm(), new_flow.width(), surface_fill.params.flow.height() },
+                                f->is_self_crossing()
+                            }, !params.prefer_clockwise_movements);
+                    }
+                    layerm.m_fills.entities.push_back(eec);
                 } else {
                     // When prefer_clockwise_movements is true, we have to ensure that extrusion paths will not be reversed during path planning.
                     extrusion_entities_append_paths(
@@ -721,6 +748,11 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
         case ipHilbertCurve:
         case ipArchimedeanChords:
         case ipOctagramSpiral:
+        case ipBasketWeave:
+        case ipHerringbone:
+        case ipTumblingBlocks:
+        case ipSunburst:
+        case ipVoronoi:
         case ipZigZag: break;
         }
 
