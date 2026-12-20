@@ -5,6 +5,7 @@
 #include <fstream>
 #include <map>
 #include <memory>
+#include <sstream>
 #include <string>
 #include <vector>
 
@@ -231,6 +232,114 @@ TEST_CASE("Fermat spiral infill", "[FermatSpiral]") {
         const double expected = longest.length() * scale_(spiral.spacings[&longest - spiral.polylines.data()]);
         CHECK(area(offset(longest, float(scale_(0.45 * line_spacing)))) > 0.87 * expected);
     }
+}
+
+TEST_CASE("Fermat spiral infill: the crossings between the loops follow a crease", "[FermatSpiral]") {
+    for (const auto &[shape_name, shape] : shapes()) {
+        if (shape.contour.size() != 4)
+            continue;
+        const Filled    spiral  = fill(ipFermatSpiral, shape, 0.);
+        const Polyline &longest = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
+        size_t crossings = 0, away = 0;
+        double farthest = 0.;
+        for (const Line &line : longest.lines()) {
+            // The long sides of the loops are longer, the middle is made of short lines only.
+            if (unscaled<double>(line.length()) > 1.5 * line_spacing)
+                continue;
+            std::vector<double> sides;
+            for (const Line &side : shape.contour.lines())
+                sides.emplace_back(unscaled<double>(side.distance_to(line.midpoint())));
+            std::sort(sides.begin(), sides.end());
+            ++ crossings;
+            farthest = std::max(farthest, sides[1] - sides[0]);
+            if (sides[1] - sides[0] > 3. * line_spacing)
+                ++ away;
+        }
+        const Vec2d  size  = unscaled<double>(get_extents(shape).size());
+        const double loops = 0.5 * std::min(size.x(), size.y()) / line_spacing;
+        INFO(shape_name << ": " << crossings << " crossings, " << away << " away from the creases, farthest " << farthest << " mm, loops " << loops);
+        CHECK(crossings > loops);
+        CHECK(away <= 4);
+    }
+}
+
+TEST_CASE("Fermat spiral infill: outlines with inner corners, splitting in two or without corners", "[FermatSpiral]") {
+    const std::vector<std::pair<std::string, ExPolygon>> outlines {
+        { "L", ExPolygon(Polygon::new_scale({ { -20., -20. }, { 20., -20. }, { 20., -5. }, { 0., -5. }, { 0., 25. }, { -20., 25. } })) },
+        { "dumbbell", ExPolygon(Polygon::new_scale({ { -30., -12. }, { -8., -12. }, { -8., -4. }, { 8., -4. }, { 8., -12. }, { 30., -12. },
+                                                     { 30., 12. }, { 8., 12. }, { 8., 4. }, { -8., 4. }, { -8., 12. }, { -30., 12. } })) },
+        { "circle", circle(20., 180) }
+    };
+    for (const auto &[name, shape] : outlines) {
+        const Filled spiral  = fill(ipFermatSpiral, shape, 0.);
+        double       longest = 0., total = 0., largest_gap = 0.;
+        for (const Polyline &polyline : spiral.polylines) {
+            longest = std::max(longest, polyline.length());
+            total += polyline.length();
+        }
+        for (const ExPolygon &gap : opening_ex(diff_ex(to_polygons(shape), spiral.covered()), float(scale_(0.25 * line_spacing))))
+            largest_gap = std::max(largest_gap, mm2(gap.area()));
+        INFO(name << ": printed " << spiral.printed() / mm2(shape.area()) << ", largest gap " << largest_gap << " mm2, longest line " << longest / total);
+        CHECK(std::abs(spiral.printed() / mm2(shape.area()) - 1.) < 0.03);
+        CHECK(largest_gap < 1.5);
+        CHECK(longest / total > 0.9);
+        CHECK(fill(ipFermatSpiral, shape, 0.).polylines == spiral.polylines);
+    }
+}
+
+TEST_CASE("Fermat spiral infill: no strips left empty", "[FermatSpiral]") {
+    std::vector<std::pair<std::string, ExPolygon>> outlines;
+    // Widths around whole numbers of lines, straight and turned.
+    for (double lines : { 2., 2.0015, 2.3, 4., 4.0015, 5., 6.002 })
+        for (double angle : { 0., 0.3, 1.0647 }) {
+            ExPolygon strip = rectangle(-10., -0.5 * lines * line_spacing, 20., lines * line_spacing);
+            strip.rotate(angle);
+            outlines.emplace_back("strip of " + std::to_string(lines) + " lines, turned by " + std::to_string(angle), strip);
+        }
+    // Rings with many corners.
+    for (double lines : { 2.0015, 6.002 }) {
+        ExPolygon ring = circle(12., 120);
+        ring.holes.emplace_back(circle(12. - lines * line_spacing, 360, true).contour);
+        outlines.emplace_back("ring of " + std::to_string(lines) + " lines", ring);
+    }
+    // Triangles with a round side, as between a hexagon and a hole.
+    ExPolygon hexagon = circle(9., 6);
+    hexagon.holes.emplace_back(circle(7.2, 120, true).contour);
+    outlines.emplace_back("hexagon with a hole", hexagon);
+    for (const auto &[name, shape] : outlines) {
+        const Filled   spiral  = fill(ipFermatSpiral, shape, 0.);
+        const Polygons covered = spiral.covered();
+        double largest_gap = 0.;
+        for (const ExPolygon &gap : opening_ex(diff_ex(to_polygons(shape), covered), float(scale_(0.25 * line_spacing))))
+            largest_gap = std::max(largest_gap, mm2(gap.area()));
+        INFO(name << ": printed " << spiral.printed() / mm2(shape.area()) << ", largest gap " << largest_gap << " mm2");
+        CHECK(largest_gap < 0.3);
+        CHECK(std::abs(spiral.printed() / mm2(shape.area()) - 1.) < 0.1);
+        CHECK(mm2(area(diff(covered, offset(shape, float(scale_(0.3 * line_spacing)))))) < 0.5);
+    }
+}
+
+TEST_CASE("Fermat spiral infill: lines narrower than the layer height", "[FermatSpiral]") {
+    // These stopped the slicing: "Invalid spacing supplied to Flow::with_spacing()".
+    auto config = DynamicPrintConfig::full_print_config_with({
+        { "top_fill_pattern", "fermatspiral" }, { "bottom_fill_pattern", "fermatspiral" }, { "layer_height", 0.24 }, { "first_layer_height", 0.24 },
+        { "nozzle_diameter", "0.4" }, { "extrusion_width", 0.4 }, { "first_layer_extrusion_width", 0.4 }, { "solid_infill_extrusion_width", 0.4 },
+        { "top_infill_extrusion_width", 0.4 }, { "perimeters", 1 }, { "gcode_comments", 1 }
+    });
+    double narrowest = 1.;
+    // At some widths a fraction of a line is left in the middle.
+    for (double width = 1.4; width < 2.4; width += 0.1) {
+        const std::string gcode = Test::slice({ TriangleMesh(make_cube(20., width, 0.48)) }, config);
+        bool              solid = false;
+        std::istringstream stream(gcode);
+        for (std::string line; std::getline(stream, line);)
+            if (line.rfind(";TYPE:", 0) == 0)
+                solid = line.find("olid infill") != std::string::npos;
+            else if (solid && line.rfind(";WIDTH:", 0) == 0)
+                narrowest = std::min(narrowest, std::atof(line.c_str() + 7));
+    }
+    INFO("narrowest line " << narrowest);
+    CHECK(narrowest < 0.24);
 }
 
 TEST_CASE("Tiled infill: same on every layer", "[TiledInfill]") {

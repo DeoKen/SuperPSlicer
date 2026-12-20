@@ -2448,14 +2448,22 @@ a single line. It winds in to the middle over every second loop and back out ove
 other at the outline, without travel moves in between. Surfaces with holes too. No settings of its own.
 
 **How it works.** `Fill/FillFermatSpiral.*`: loops one line spacing apart are made from the outline inwards, the spacing fitted to
-the narrower side of the surface (10 % at most). Each loop is joined to the next one by two lines a spacing apart (`join()`). The
-place moves by one line from loop to loop, always to the same side, which makes the spiral; it shows as a fine diagonal line
-across the loops. Loops which can't be joined (a surface splitting into several parts) are printed as spirals of their own.
+the width of the surface where it is narrowest, at any angle (10 % at most). Each loop is joined to the next one by two lines a spacing apart (`join()`). The
+place moves by one line from loop to loop, to the same side, which makes the spiral. On a flat side that shows as a fine diagonal
+line, so the crossings follow a crease instead (`find_corners()`): the line where the corners of the loops meet, from a corner of
+the surface to the middle, where the lines change direction anyway. The crease closest to 90 degrees or sharper all the way is
+chosen. At wider corners the crossings can't stay beside the crease at every loop, the line then turns back now and then. Round
+surfaces have no crease, there the diagonal line remains. Loops which can't be joined (a surface splitting into several parts) are printed as spirals of their own.
 Gaps in the middle and in corners, up to two lines wide, are filled with lines of matching width, as the gap fill between
-perimeters (more travel moves there). Small area flow compensation does not apply.
+perimeters (more travel moves there). These may be narrower than the layer height, also as the gap fill. What the medial axis
+leaves out (places slightly wider than two lines, short ones, round ones with many corners) is filled in a second step, with no
+more plastic than the gap takes. Offsets very rarely reach outside of the surface by rounding, that is cut off. Small area flow compensation does not apply.
 
 **How to test.** `fff_print_tests "[FermatSpiral]"`: printed area within 3 % of the surface, no gap over 1.5 mm2, one line for at
-least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself. Not test-printed yet.
+least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself; on rectangles all
+crossings but 4 within 3 lines of a crease; L shape, two wide parts with a narrow one between, and a circle are filled too; strips of 2 to 6 lines at several angles, rings and a hexagon with a hole have no gap over 0.3 mm2; lines
+narrower than the layer height don't stop the slicing. Checked on 2938 bottom layers (two angles each) from models, projects and
+G-code files: 3 of 5692 filled areas have a gap over 0.3 mm2 (0.48 at most), nothing outside. Not test-printed yet.
 
 ---
 

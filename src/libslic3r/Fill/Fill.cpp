@@ -646,7 +646,11 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
                     // Every tile has its line spacing, thus its flow.
                     assert(spacings->size() == polylines.size());
                     for (size_t i = 0; i < polylines.size(); ++ i) {
-                        const Flow new_flow = surface_fill.params.flow.with_spacing(float((*spacings)[i]));
+                        // As the gap fill between perimeters, lines may be narrower than the layer height, where with_spacing() throws.
+                        const Flow &flow     = surface_fill.params.flow;
+                        const Flow  new_flow = flow.bridge() ?
+                            flow.with_spacing(float((*spacings)[i])) :
+                            flow.with_width(Flow::rounded_rectangle_extrusion_width_from_spacing(float((*spacings)[i]), flow.height()));
                         Polylines  polyline { std::move(polylines[i]) };
                         extrusion_entities_append_paths(
                             eec->entities, std::move(polyline),
