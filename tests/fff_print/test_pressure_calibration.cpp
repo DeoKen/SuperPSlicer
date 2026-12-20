@@ -809,7 +809,7 @@ TEST_CASE("Adaptive PA calibration preview", "[.APAPreview]") {
 }
 
 TEST_CASE("Adaptive PA calibration label: test number and acceleration", "[AdaptivePACalibration]") {
-    // The frame of a test: its number, and with an acceleration the acceleration beside it (user 2026-11-05): "1 28000" = 5 more digits.
+    // The frame of a test: its number, and with an acceleration the acceleration under it (user 2026-11-05, 2026-12-19): 28000 = 5 more digits.
     DynamicPrintConfig config = test_config();
     PressureCalibrationSettings settings;
     pressure_calibration_apply_settings(config, settings);
@@ -877,8 +877,11 @@ TEST_CASE("Adaptive PA calibration frames share a border", "[AdaptivePACalibrati
             }
         return ExPolygons();
     };
+    // extra: the frames over each other by a little more than a border, as the round-off of a real layout can leave them
+    // (user 2026-12-19: a 0.002 mm² sliver of a tab was left, the frames were not cut and overlapped).
+    for (const double extra : { 0., 0.002 })
     for (const bool turned : { false, true }) {
-        DYNAMIC_SECTION((turned ? "turned" : "upright")) {
+        DYNAMIC_SECTION((turned ? "turned" : "upright") << " extra " << extra) {
             Model model;
             std::vector<ModelObject*> frames;
             for (size_t id = 1; id <= 3; ++ id) {
@@ -908,7 +911,7 @@ TEST_CASE("Adaptive PA calibration frames share a border", "[AdaptivePACalibrati
                 inst->set_transformation(trafo);
                 frames[i]->invalidate_bounding_box();
                 const BoundingBoxf3 bb = frames[i]->instance_bounding_box(0);
-                const double step   = double(i) * (size.x() - border);
+                const double step   = double(i) * (size.x() - border - extra);
                 const Vec2d  target = turned ? Vec2d(10., 10. + step) : Vec2d(10. + step, 10.);
                 inst->set_offset(inst->get_offset() + Vec3d(target.x() - bb.min.x(), target.y() - bb.min.y(), 0.));
                 frames[i]->invalidate_bounding_box();

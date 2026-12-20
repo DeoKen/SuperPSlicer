@@ -624,10 +624,14 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
     }
 
     // The label of the test, on the row under the values: its number, and with an acceleration (adaptive PA calibration, user
-    // 2026-11-05) the acceleration after a blank, e.g. "1 28000". Characters one step apart, as the digits of the values.
+    // 2026-11-05) the acceleration, with the number on a row of its own above it (user 2026-12-19: beside it, "2 25000", the
+    // number reached the left edge of the tab, under the border of the next frame). Characters one step apart, as the digits
+    // of the values.
     const double      number_step = xy_scaled_number_x + nozzle;
-    const std::string label       = std::to_string(id_item) + (test.acceleration > 0. ? " " + std::to_string(std::lround(test.acceleration)) : std::string());
-    const double      label_width = double(label.size() - 1) * number_step + xy_scaled_number_x;
+    const auto        text_width  = [&](const std::string &s) { return double(s.size() - 1) * number_step + xy_scaled_number_x; };
+    const std::string id_text     = std::to_string(id_item);
+    const std::string label       = test.acceleration > 0. ? std::to_string(std::lround(test.acceleration)) : id_text;
+    const double      label_width = std::max(text_width(label), text_width(id_text));
 
     // The values (every second bend), the borders and the number of the test.
     std::vector<Vec3d> number_positions;
@@ -692,13 +696,22 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
             // The label centered under the values (a label of one digit: where the test number always was).
             {
                 const double values_center = (numbers_left + numbers_right) / 2.;
-                const double center        = label.size() == 1 ? number_mid.x() : values_center;
                 const double label_y       = bend_first.y() - xy_scaled_90_bend_y / 2. + xy_scaled_number_y / 2.;
-                for (size_t j = 0; j < label.size(); ++ j)
-                    if (std::isdigit(static_cast<unsigned char>(label[j])))
-                        add_part(object, resource(std::string(1, label[j]) + ".3mf"),
-                                             Vec3d(center - label_width / 2. + xy_scaled_number_x / 2. + double(j) * number_step, label_y, z_scaled_model_height),
-                                             Vec3d(xyz_scale * scale_role, xyz_scale * scale_role, z_scale_others * 2.));
+                const auto   engrave       = [&](const std::string &text, double center, double y) {
+                    const double width = text_width(text);
+                    for (size_t j = 0; j < text.size(); ++ j)
+                        if (std::isdigit(static_cast<unsigned char>(text[j])))
+                            add_part(object, resource(std::string(1, text[j]) + ".3mf"),
+                                     Vec3d(center - width / 2. + xy_scaled_number_x / 2. + double(j) * number_step, y, z_scaled_model_height),
+                                     Vec3d(xyz_scale * scale_role, xyz_scale * scale_role, z_scale_others * 2.));
+                };
+                engrave(label, label.size() == 1 ? number_mid.x() : values_center, label_y);
+                if (test.acceleration > 0.) {
+                    // The number midway between the acceleration and the first value, at least a row and 2 nozzles above the
+                    // acceleration.
+                    const double value_y = bend_first.y() + xy_scaled_90_bend_y / 2. - xy_scaled_number_y / 2. + nozzle * 3.;
+                    engrave(id_text, values_center, std::max(label_y + xy_scaled_number_y + 2. * nozzle, (label_y + value_y) / 2.));
+                }
             }
         }
         if (nb % 2 == 1)
@@ -1161,7 +1174,15 @@ void pressure_calibration_share_borders(const std::vector<ModelObject*> &frames)
             if (area(intersection_ex(all[i].outline, all[j].outline)) < scaled<double>(0.01) * scaled<double>(0.01))
                 continue;
             for (const auto &[cut, by] : { std::make_pair(&all[i], &all[j]), std::make_pair(&all[j], &all[i]) }) {
-                ExPolygons rest = diff_ex(cut->outline, by->outline);
+                // Cut by the other frame's outer outline (its hole filled), so nothing of this one is left inside the other's
+                // hole, and without the slivers of the round-off where the outlines meet: they made two pieces (0.002 mm² with
+                // the user's 165 / 300 mm/s frames at 5500, 2026-12-19), no cut, the frames overlapped (G-code path conflict).
+                ExPolygons solid;
+                for (const ExPolygon &p : by->outline)
+                    solid.emplace_back(p.contour);
+                ExPolygons rest = diff_ex(cut->outline, solid);
+                rest.erase(std::remove_if(rest.begin(), rest.end(), [](const ExPolygon &p) {
+                    return std::abs(p.area()) < scaled<double>(0.1) * scaled<double>(0.1); }), rest.end());
                 if (ring(rest)) {
                     cut->outline = std::move(rest);
                     cut->changed = true;

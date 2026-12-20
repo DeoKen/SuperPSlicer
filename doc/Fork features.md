@@ -2164,7 +2164,9 @@ feature). Step 1 of the port (user, 2026-11-01): the calibration and the model s
     2026-11-07: "share the frame", the chevrons still apart; before: one brim width apart, the brim reaching the bed edge). In
     the row layouts the frames side by side along their own x share a border: the left border of one lies over the outer edge
     of the tab of the other (the layout overlaps them by a border, `pressure_calibration_frame_border()`), and
-    `pressure_calibration_share_borders()` cuts it from the tab, so it prints once and each frame stays a ring (cut from the
+    `pressure_calibration_share_borders()` cuts it from the tab (by the other frame's outer outline, round-off slivers under
+    0.01 mm² dropped: before 2026-12-19 a 0.002 mm² sliver stopped the cut of some pairs, the frames overlapped and PrusaSlicer
+    reported a G-code path conflict), so it prints once and each frame stays a ring (cut from the
     left border instead, the frame would be open and its brim would run between the chevrons); the numbers keep at least a
     border and half a nozzle from the tab's outer edge. The rows touch (a top and a bottom border, which can't be cut). The
     packed layout has the frames touching; "Turn frames 90° to fit
@@ -2199,8 +2201,9 @@ feature). Step 1 of the port (user, 2026-11-01): the calibration and the model s
     key is skipped) On a layer with groups, the objects without a group (the frames) print first (user 2026-11-07: printed after all the
     chevrons, the ends of the first layer's lines lay free on the bed and lifted).
   - The label of each frame (user, 2026-11-05): the test number, 1, 2, 3... in the order of the speeds (at most 9 speeds), and
-    the acceleration after a blank, e.g. `1 28000`, on the row under the values (the tab gets wider if the label is wider than
-    the values). Before: numbered 0-9 over the accelerations of the drop-down, so a typed acceleration (e.g. 28000 with a Slow
+    the acceleration, e.g. `28000`, on the row under the values, the number centered on its own row above it (the tab gets
+    wider if the acceleration is wider than the values). Until 2026-12-19 the number was beside the acceleration (`1 28000`)
+    and reached the left edge of the tab, where the next frame's border is laid over it. Before: numbered 0-9 over the accelerations of the drop-down, so a typed acceleration (e.g. 28000 with a Slow
     filament, whose drop-down is 1500 / 6000 / 38000) was refused for lack of numbers.
   - The side length of each test (`adaptive_pa_side_length()`, user 2026-11-01: "adjust the test lengths so it matters"):
     long enough for at least half of each side to print at the test's speed: accelerating and decelerating take speed² /
@@ -2395,9 +2398,6 @@ classic, run `python Stuff/arachne_wall_test_measure.py <the three G-codes>`: A/
 
 ---
 
-## Testing
-
-- Build and run all tests: see CLAUDE.md. `ctest -C Release --output-on-failure` in `build\`, or a single test program,
 ## 48. Solid infill in tiles
 
 **What it does.** Five new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
@@ -2431,6 +2431,9 @@ Monotonic on a rectangle, a plate, a ring and a slanted strip, no single gap ove
 
 ---
 
+## Testing
+
+- Build and run all tests: see CLAUDE.md. `ctest -C Release --output-on-failure` in `build\`, or a single test program,
   e.g. `build\tests\fff_print\Release\fff_print_tests.exe "[FanMover]"` (run it with `build\` as working directory).
 - **Golden test** (`fff_print_tests "[Golden]"`): slices 4 models with PrusaSlicer defaults and with a Klipper config, and
   compares with the stock PrusaSlicer G-code in `tests/data/golden` (made by stock 2.9.6; for 2.9.7 its new key
