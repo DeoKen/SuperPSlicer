@@ -152,7 +152,9 @@ static const t_config_enum_values s_keys_map_InfillPattern {
     { "herringbone",        ipHerringbone },
     { "tumblingblocks",     ipTumblingBlocks },
     { "sunburst",           ipSunburst },
-    { "voronoi",            ipVoronoi }
+    { "voronoi",            ipVoronoi },
+    { "fishscales",         ipFishScales },
+    { "fermatspiral",       ipFermatSpiral }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
@@ -1535,7 +1537,9 @@ void PrintConfigDef::init_fff_params()
         { "herringbone",        L("Herringbone") },
         { "tumblingblocks",     L("Tumbling Blocks") },
         { "sunburst",           L("Sunburst") },
-        { "voronoi",            L("Voronoi Shards") }
+        { "voronoi",            L("Voronoi Shards") },
+        { "fishscales",         L("Fish Scales") },
+        { "fermatspiral",       L("Fermat Spiral") }
     });
 
     // solid_fill_pattern is an obsolete equivalent to top_fill_pattern/bottom_fill_pattern.
@@ -1554,9 +1558,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("solid_infill_tile_size", coFloat);
     def->label = L("Solid infill tile size");
     def->category = L("Infill");
-    def->tooltip = L("Size of the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst and Voronoi Shards top / bottom "
-                     "fill patterns: the side of a square or rhombus, the length of a herringbone plank (3 times its width), the "
-                     "diameter of the center of the sunburst, the average size of a shard. Smaller tiles have more line ends and "
+    def->tooltip = L("Size of the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst, Voronoi Shards and Fish Scales "
+                     "top / bottom fill patterns: the side of a square or rhombus, the length of a herringbone plank (3 times its width), the "
+                     "diameter of the center of the sunburst, the average size of a shard, the radius of a fish scale. Smaller tiles have more line ends and "
                      "print slower. Tiles only a few lines wide are enlarged.");
     def->sidetext = L("mm");
     def->min = 3;

@@ -108,14 +108,16 @@ enum InfillPattern : int {
     ipEnsuring,
     ipZigZag,
     // Fork: solid infill in tiles, see FillTiled.
-    ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi,
+    ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi, ipFishScales,
+    // Fork: see FillFermatSpiral.
+    ipFermatSpiral,
     ipCount,
 };
 
-// Solid infill patterns made of tiles with straight lines (FillTiled).
+// Solid infill patterns made of tiles (FillTiled).
 inline bool is_tiled_infill(const InfillPattern pattern)
 {
-    return pattern == ipBasketWeave || pattern == ipHerringbone || pattern == ipTumblingBlocks || pattern == ipSunburst || pattern == ipVoronoi;
+    return pattern == ipBasketWeave || pattern == ipHerringbone || pattern == ipTumblingBlocks || pattern == ipSunburst || pattern == ipVoronoi || pattern == ipFishScales;
 }
 
 enum class IroningType {

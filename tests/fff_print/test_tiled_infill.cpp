@@ -28,7 +28,7 @@ constexpr double line_spacing = 0.45;
 
 const std::vector<std::pair<std::string, InfillPattern>> patterns {
     { "basketweave", ipBasketWeave }, { "herringbone", ipHerringbone }, { "tumblingblocks", ipTumblingBlocks },
-    { "sunburst", ipSunburst }, { "voronoi", ipVoronoi }
+    { "sunburst", ipSunburst }, { "voronoi", ipVoronoi }, { "fishscales", ipFishScales }
 };
 
 ExPolygon rectangle(double x, double y, double w, double h)
@@ -178,6 +178,61 @@ TEST_CASE("Tiled infill: filled as completely as monotonic", "[TiledInfill]") {
     }
 }
 
+TEST_CASE("Fermat spiral infill", "[FermatSpiral]") {
+    for (const auto &[shape_name, shape] : shapes()) {
+        const double  shape_area = mm2(shape.area());
+        const Filled  spiral     = fill(ipFermatSpiral, shape, 0.);
+        const Polygons covered   = spiral.covered();
+        const ExPolygons wide    = opening_ex(diff_ex(to_polygons(shape), covered), float(scale_(0.25 * line_spacing)));
+        double largest_gap = 0., spiral_length = 0., total = 0.;
+        for (const ExPolygon &gap : wide)
+            largest_gap = std::max(largest_gap, mm2(gap.area()));
+        for (const Polyline &polyline : spiral.polylines) {
+            total += polyline.length();
+            spiral_length = std::max(spiral_length, polyline.length());
+        }
+        INFO(shape_name << ": printed " << spiral.printed() / shape_area << ", largest gap " << largest_gap << " mm2, longest line " << spiral_length / total
+             << " of the total, " << spiral.polylines.size() << " lines");
+        if (std::getenv("PS_TILED_REPORT"))
+            WARN("report");
+        if (const char *dir = std::getenv("PS_TILED_DUMP")) {
+            std::ofstream file(std::string(dir) + "/" + shape_name + "_fermatspiral.txt");
+            for (size_t i = 0; i < spiral.polylines.size(); ++ i) {
+                file << spiral.spacings[i];
+                for (const Point &p : spiral.polylines[i].points)
+                    file << " " << unscaled<double>(p.x()) << " " << unscaled<double>(p.y());
+                file << "\n";
+            }
+        }
+        REQUIRE(spiral.polylines.size() == spiral.spacings.size());
+        CHECK(std::abs(spiral.printed() / shape_area - 1.) < 0.03);
+        CHECK(largest_gap < 1.5);
+        CHECK(mm2(area(diff(covered, offset(shape, float(scale_(0.25 * line_spacing)))))) < 0.5);
+        // A ring may take one spiral from outside and one around the hole.
+        CHECK(spiral_length / total > (shape.holes.empty() ? 0.9 : 0.45));
+        if (shape.holes.empty()) {
+            // The line winds in over half of the loops and out over the others, it doesn't turn back after every loop.
+            const Vec2d middle = shape.contour.centroid().cast<double>();
+            const Polyline &line = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
+            double angle = 0., angle_max = 0.;
+            for (size_t i = 1; i < line.points.size(); ++ i) {
+                const Vec2d a = line.points[i - 1].cast<double>() - middle;
+                const Vec2d b = line.points[i].cast<double>() - middle;
+                angle += std::atan2(cross2(a, b), a.dot(b));
+                angle_max = std::max(angle_max, std::abs(angle));
+            }
+            const Vec2d  size  = unscaled<double>(get_extents(shape).size());
+            const double loops = 0.5 * std::min(size.x(), size.y()) / line_spacing;
+            INFO("turns " << angle_max / (2. * M_PI) << ", loops " << loops);
+            CHECK(angle_max / (2. * M_PI) > 0.4 * loops);
+        }
+        // The spiral doesn't cross itself.
+        const Polyline &longest = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
+        const double expected = longest.length() * scale_(spiral.spacings[&longest - spiral.polylines.data()]);
+        CHECK(area(offset(longest, float(scale_(0.45 * line_spacing)))) > 0.87 * expected);
+    }
+}
+
 TEST_CASE("Tiled infill: same on every layer", "[TiledInfill]") {
     const ExPolygon shape = rectangle(-20., -20., 40., 40.);
     for (const auto &[name, pattern] : patterns) {
@@ -189,7 +244,7 @@ TEST_CASE("Tiled infill: same on every layer", "[TiledInfill]") {
 namespace {
 
 // Length of the extrusions of a type per direction in degrees (0 to 179).
-std::map<int, double> directions(const std::string &gcode, const std::string &type)
+std::map<int, double> directions(const std::string &gcode, const std::string &type, double min_length = 1.)
 {
     std::map<int, double> out;
     std::string           current_type;
@@ -198,7 +253,7 @@ std::map<int, double> directions(const std::string &gcode, const std::string &ty
         const std::string &raw = line.raw();
         if (raw.rfind(";TYPE:", 0) == 0)
             current_type = raw.substr(6);
-        else if (current_type == type && line.cmd_is("G1") && line.dist_E(self) > 0 && line.dist_XY(self) > 1.) {
+        else if (current_type == type && line.cmd_is("G1") && line.dist_E(self) > 0 && line.dist_XY(self) > min_length) {
             const double a = std::atan2(line.dist_Y(self), line.dist_X(self)) * 180. / M_PI;
             out[int(std::lround(std::fmod(a + 360., 180.))) % 180] += line.dist_XY(self);
         }
@@ -236,8 +291,9 @@ TEST_CASE("Tiled infill: G-code", "[TiledInfill]") {
     SECTION("Every pattern, top and bottom") {
         for (const auto &[name, pattern] : patterns) {
             INFO(name);
-            CHECK(directions(Test::slice({ TestMesh::cube_20x20x20 }, config(name, name)), "Top solid infill").size() > 1);
+            CHECK(directions(Test::slice({ TestMesh::cube_20x20x20 }, config(name, name)), "Top solid infill", 0.1).size() > 1);
         }
+        CHECK(! directions(Test::slice({ TestMesh::cube_20x20x20 }, config("fermatspiral", "fermatspiral")), "Top solid infill").empty());
     }
     SECTION("The tile size is ignored by other patterns") {
         DynamicPrintConfig other = config("monotonic", "monotonic");

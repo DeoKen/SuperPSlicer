@@ -65,6 +65,7 @@ Contents:
 45. [Adaptive pressure advance calibration](#45-adaptive-pressure-advance-calibration)
 47. [Arachne: classic outer wall](#47-arachne-classic-outer-wall)
 48. [Solid infill in tiles](#48-solid-infill-in-tiles)
+49. [Fermat spiral solid infill](#49-fermat-spiral-solid-infill)
 25. [Testing](#testing)
 
 ---
@@ -2406,8 +2407,8 @@ classic, run `python Stuff/arachne_wall_test_measure.py <the three G-codes>`: A/
 
 ## 48. Solid infill in tiles
 
-**What it does.** Five new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
-into tiles and each tile is filled with straight monotonic lines in its own direction. It stays flat and completely filled;
+**What it does.** Six new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
+into tiles and each tile is filled with straight monotonic lines in its own direction (Fish Scales: with arcs). It stays flat and completely filled;
 the tiles show because the lines reflect the light differently. Only the visible top / bottom layer, as the other top /
 bottom patterns; the solid infill below and the bridges are the same as with Monotonic.
 
@@ -2418,15 +2419,18 @@ bottom patterns; the solid infill below and the bridges are the same as with Mon
 | Tumbling Blocks | `tumblingblocks` | rhombi, 3 of them look like a cube | 30 / 90 / 150 degrees |
 | Sunburst | `sunburst` | 16 wedges around a 16-sided center, at the center of the object | along one border of / across the wedge, alternating |
 | Voronoi Shards | `voronoi` | random cells, always the same ones | 5 directions +- 8 degrees |
+| Fish Scales | `fishscales` | circles on staggered rows, each covered by the rows below it | arcs around the center of the circle |
 
 **Settings.** `solid_infill_tile_size` (mm, default 12, 3-200; "Tile size" next to the patterns, greyed out without a tile
-pattern): side of the square / rhombus, length of the plank, diameter of the center of the sunburst, average size of a shard.
+pattern): side of the square / rhombus, length of the plank, diameter of the center of the sunburst, average size of a shard, radius of a fish scale
+(rounded to whole lines).
 Tiles less than 4-6 lines wide are enlarged. The directions above are relative to the solid infill direction
 (`solid_infill_direction`, or the fill angle): with the default 45 degrees the squares stand on a corner, set 0 for straight
 ones. The pattern doesn't turn from layer to layer (as Aligned Rectilinear). Stock PrusaSlicer doesn't know the new values.
 
 **How it works.** `Fill/FillTiled.*`: `make_tiles()` makes the tiles around the center of the object, the surface is cut with
-them and each part is filled by the code of Monotonic. Every tile fits its line spacing between its borders, so the flow is set
+them and each part is filled by the code of Monotonic (Fish Scales:
+`fill_by_arcs()`, circles clipped to the part, their ends connected along its border). Every tile fits its line spacing between its borders, so the flow is set
 per tile (`Fill::polyline_spacings()`). Strips narrower than 2.5 lines cut off by the outline, and parts of a tile narrower than
 1.5 lines, are split between the neighbors in front of them. Where lines end at a slanted border, they overlap it just enough
 (a quarter of a line at most) to print the area of the tile. The next tile is the one starting closest to the end of
@@ -2434,6 +2438,24 @@ the last; tiles are never printed backwards. Small area flow compensation (secti
 
 **How to test.** `fff_print_tests "[TiledInfill]"`: the tiles cover the plane once; printed and uncovered area within 3 % of
 Monotonic on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); same on every layer; directions in the G-code. Not test-printed yet.
+
+---
+
+## 49. Fermat spiral solid infill
+
+**What it does.** "Fermat Spiral" (`fermatspiral`) for the top and bottom fill: looks like Concentric, but the loops are joined into
+a single line. It winds in to the middle over every second loop and back out over the others, so it starts and ends next to each
+other at the outline, without travel moves in between. Surfaces with holes too. No settings of its own.
+
+**How it works.** `Fill/FillFermatSpiral.*`: loops one line spacing apart are made from the outline inwards, the spacing fitted to
+the narrower side of the surface (10 % at most). Each loop is joined to the next one by two lines a spacing apart (`join()`). The
+place moves by one line from loop to loop, always to the same side, which makes the spiral; it shows as a fine diagonal line
+across the loops. Loops which can't be joined (a surface splitting into several parts) are printed as spirals of their own.
+Gaps in the middle and in corners, up to two lines wide, are filled with lines of matching width, as the gap fill between
+perimeters (more travel moves there). Small area flow compensation does not apply.
+
+**How to test.** `fff_print_tests "[FermatSpiral]"`: printed area within 3 % of the surface, no gap over 1.5 mm2, one line for at
+least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself. Not test-printed yet.
 
 ---
 

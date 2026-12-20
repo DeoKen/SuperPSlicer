@@ -162,8 +162,8 @@ struct SurfaceFill {
 
 static inline bool fill_type_monotonic(InfillPattern pattern)
 {
-	// The tiles are filled with monotonic lines, the bridges and solid infill below them are the same as with monotonic.
-	return pattern == ipMonotonic || pattern == ipMonotonicLines || is_tiled_infill(pattern);
+	// The bridges and solid infill below the patterns of the fork are the same as with monotonic.
+	return pattern == ipMonotonic || pattern == ipMonotonicLines || is_tiled_infill(pattern) || pattern == ipFermatSpiral;
 }
 
 // Infill angle in radians, as in OrcaSlicer: fill_angle for the sparse infill, solid_infill_direction (-1 = fill_angle)
@@ -753,6 +753,8 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
         case ipTumblingBlocks:
         case ipSunburst:
         case ipVoronoi:
+        case ipFishScales:
+        case ipFermatSpiral:
         case ipZigZag: break;
         }
 

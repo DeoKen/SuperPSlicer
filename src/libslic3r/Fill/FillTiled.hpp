@@ -11,7 +11,7 @@
 
 namespace Slic3r {
 
-// Fork: solid infill split into tiles, each tile filled with monotonic lines of its own direction. The surface stays flat and
+// Fork: solid infill split into tiles, each tile filled with monotonic lines of its own direction or with arcs. The surface stays flat and
 // completely filled, the tiles show because the lines reflect the light differently.
 // The pattern is centered at the object and the same on every layer.
 class FillTiled : public FillRectilinear
@@ -31,6 +31,9 @@ public:
         Polygon polygon;
         // Direction of the lines relative to the infill angle, radians.
         float   angle;
+        // Filled with arcs around center instead of straight lines.
+        bool    arcs { false };
+        Point   center { 0, 0 };
     };
     // The tiles touching bbox (scaled), turned by rotation around center. line_spacing (mm) limits how small the tiles can get.
     static std::vector<Tile> make_tiles(InfillPattern pattern, double tile_size, double line_spacing, const BoundingBox &bbox, const Point &center, double rotation);

@@ -130,6 +130,8 @@ set(SLIC3R_SOURCES
     Fill/Lightning/TreeNode.hpp
     Fill/FillRectilinear.cpp
     Fill/FillRectilinear.hpp
+    Fill/FillFermatSpiral.cpp
+    Fill/FillFermatSpiral.hpp
     Fill/FillTiled.cpp
     Fill/FillTiled.hpp
     Flow.cpp

@@ -50,6 +50,74 @@ std::vector<Vec2d> clip_closer(const std::vector<Vec2d> &polygon, const Vec2d &a
     return out;
 }
 
+// Points per circle of the fish scales, a multiple of 4. The same for all the circles of a scale, so they stay parallel.
+int circle_points(const double radius) { return std::clamp(4 * int(std::ceil(0.25 * M_PI / std::sqrt(2. * 0.005 / radius))), 64, 720); }
+
+// Arcs around center, half a spacing from the border of the expolygon, from the outer to the inner ones. The ends of neighbor arcs
+// are connected along the border. Distances scaled.
+Polylines fill_by_arcs(const ExPolygon &expolygon, const Point &center, const double rotation, const double spacing, const double overlap)
+{
+    const ExPolygons inner = offset_ex(expolygon, float(overlap - 0.5 * spacing));
+    if (inner.empty())
+        return {};
+    double radius_max = 0.;
+    for (const ExPolygon &ex : inner)
+        for (const Point &p : ex.contour.points)
+            radius_max = std::max(radius_max, (p - center).cast<double>().norm());
+    const int n = circle_points(unscaled<double>(radius_max));
+
+    struct Chain { Polyline line; int ring; };
+    std::vector<Chain> chains;
+    for (int ring = int(std::ceil(radius_max / spacing)); ring >= 0; -- ring) {
+        const double radius = (ring + 0.5) * spacing;
+        // The circle starts below the center, where it is covered by the next scale.
+        Polyline circle;
+        for (int i = 0; i <= n; ++ i) {
+            const double a = rotation - 0.5 * M_PI + 2. * M_PI * (i % n) / n;
+            circle.points.emplace_back(center + Point((radius * Vec2d(std::cos(a), std::sin(a))).cast<coord_t>()));
+        }
+        Polylines arcs = intersection_pl(Polylines{ circle }, inner);
+        // Clipper splits the circle at its start.
+        for (size_t i = 0; i < arcs.size(); ++ i)
+            for (size_t j = 0; j < arcs.size(); ++ j)
+                if (i != j && arcs[i].size() > 1 && arcs[j].size() > 1 && (arcs[i].last_point() - arcs[j].first_point()).cast<double>().norm() < SCALED_EPSILON) {
+                    arcs[i].points.insert(arcs[i].points.end(), arcs[j].points.begin() + 1, arcs[j].points.end());
+                    arcs[j].points.clear();
+                }
+        for (Polyline &arc : arcs) {
+            if (arc.size() < 2)
+                continue;
+            // Connect to the closest end of the last circle.
+            Chain *best    = nullptr;
+            bool   reverse = false;
+            double best_d  = 4. * spacing;
+            for (Chain &chain : chains)
+                if (chain.ring == ring + 1)
+                    for (bool r : { false, true })
+                        if (const double d = ((r ? arc.last_point() : arc.first_point()) - chain.line.last_point()).cast<double>().norm(); d < best_d) {
+                            best    = &chain;
+                            best_d  = d;
+                            reverse = r;
+                        }
+            if (reverse)
+                arc.reverse();
+            if (best == nullptr)
+                chains.push_back({ std::move(arc), ring });
+            else {
+                best->line.append(arc);
+                best->ring = ring;
+            }
+        }
+    }
+    Polylines out;
+    for (Chain &chain : chains) {
+        chain.line.remove_duplicate_points();
+        if (chain.line.size() > 1)
+            out.emplace_back(std::move(chain.line));
+    }
+    return out;
+}
+
 struct LineGrid {
     coordf_t spacing;
     // Position of a tile border across the lines, scaled. The lines start half a spacing from it.
@@ -102,8 +170,11 @@ struct Piece {
     double      area;
     // Too narrow to be filled by its own lines, to be merged with a neighbor.
     bool        narrow;
+    bool        arcs;
+    Point       center;
 
-    Piece(ExPolygons &&expolygons_in, float angle, bool narrow) : expolygons(std::move(expolygons_in)), angle(angle), narrow(narrow) { this->update(); }
+    Piece(ExPolygons &&expolygons_in, const FillTiled::Tile &tile, bool narrow) :
+        expolygons(std::move(expolygons_in)), angle(tile.angle), narrow(narrow), arcs(tile.arcs), center(tile.center) { this->update(); }
     void update() { bbox = get_extents(expolygons); area = Slic3r::area(expolygons); }
 };
 
@@ -313,6 +384,37 @@ std::vector<FillTiled::Tile> FillTiled::make_tiles(InfillPattern pattern, double
             }
         break;
     }
+    case ipFishScales:
+    {
+        // Circles on staggered rows half a radius apart, each covered by the circles of the rows below it.
+        const double r  = std::max(6., std::round(tile_size / line_spacing)) * line_spacing;
+        const double dy = 0.5 * r;
+        const int    n  = circle_points(r);
+        auto center_of = [r, dy](int64_t i, int64_t j) { return Vec2d((2. * double(i) + double(positive_mod(j, 2))) * r, double(j) * dy); };
+        auto to_bed    = [&](const Vec2d &p) { return Point(center + scaled<coord_t>(Vec2d(cos_a * p.x() - sin_a * p.y(), sin_a * p.x() + cos_a * p.y()))); };
+        auto circle    = [&](int64_t i, int64_t j) {
+            Polygon out;
+            const Vec2d c = center_of(i, j);
+            for (int k = 0; k < n; ++ k)
+                out.points.emplace_back(to_bed(c + r * Vec2d(std::cos(2. * M_PI * k / n), std::sin(2. * M_PI * k / n))));
+            return out;
+        };
+        for (int64_t j = index(lo.y(), dy) - 3; j <= index(hi.y(), dy) + 3; ++ j)
+            for (int64_t i = index(lo.x(), 2. * r) - 1; i <= index(hi.x(), 2. * r) + 2; ++ i) {
+                const Polygon scale_circle = circle(i, j);
+                if (! get_extents(scale_circle).overlap(bbox))
+                    continue;
+                Polygons covering;
+                for (int64_t dj = -4; dj < 0; ++ dj)
+                    for (int64_t di = -1; di <= 1; ++ di)
+                        if ((center_of(i + di, j + dj) - center_of(i, j)).norm() < 2. * r)
+                            covering.emplace_back(circle(i + di, j + dj));
+                for (Polygon &polygon : diff(Polygons{ scale_circle }, covering))
+                    if (polygon.is_counter_clockwise() && get_extents(polygon).overlap(bbox))
+                        tiles.push_back({ std::move(polygon), 0.f, true, to_bed(center_of(i, j)) });
+            }
+        break;
+    }
     default:
         assert(false);
         break;
@@ -343,7 +445,7 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
             continue;
         for (ExPolygon &part : intersection_ex(Polygons{ tile.polygon }, outline)) {
             if (opening_ex(ExPolygons{ part }, float(narrow_tile)).empty()) {
-                pieces.emplace_back(ExPolygons{ std::move(part) }, tile.angle, true);
+                pieces.emplace_back(ExPolygons{ std::move(part) }, tile, true);
                 continue;
             }
             ExPolygons tails;
@@ -352,11 +454,11 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
                 if (tail.area() > 4. * line_spacing_scaled * line_spacing_scaled)
                     tails.emplace_back(std::move(tail));
             if (tails.empty())
-                pieces.emplace_back(ExPolygons{ std::move(part) }, tile.angle, false);
+                pieces.emplace_back(ExPolygons{ std::move(part) }, tile, false);
             else {
-                pieces.emplace_back(diff_ex(part, tails), tile.angle, false);
+                pieces.emplace_back(diff_ex(part, tails), tile, false);
                 for (ExPolygon &tail : tails)
-                    pieces.emplace_back(ExPolygons{ std::move(tail) }, tile.angle, true);
+                    pieces.emplace_back(ExPolygons{ std::move(tail) }, tile, true);
             }
         }
     }
@@ -389,6 +491,11 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
             Polylines      polylines;
             auto           fill_tile = [&]() {
                 polylines.clear();
+                if (piece.arcs) {
+                    this->spacing = line_spacing;
+                    polylines     = fill_by_arcs(expolygon, piece.center, double(direction.first) - 0.5 * M_PI, line_spacing_scaled, scale_(this->overlap));
+                    return;
+                }
                 this->spacing = grid.spacing;
                 if (! this->fill_surface_by_lines(&tile_surface, params_tile, piece.angle, float(shift), polylines))
                     BOOST_LOG_TRIVIAL(error) << "FillTiled::fill_surface() failed to fill a region.";
