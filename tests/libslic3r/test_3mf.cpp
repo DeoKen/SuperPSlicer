@@ -158,6 +158,31 @@ TEST_CASE("Project autosave keeps the G-code name base", "[3mf]") {
     }
 }
 
+TEST_CASE("The G-code name base of a project can't choose a folder", "[3mf]") {
+    const std::vector<std::pair<std::string, std::string>> cases {
+        { "../../evil", ".._.._evil" }, { "\\\\server\\share\\part", "__server_share_part" }, { "..", "" },
+#ifdef _WIN32
+        { "C:\\dir\\part", "C__dir_part" },
+#endif
+        { "Body1 v1.2 & co", "Body1 v1.2 & co" }
+    };
+    for (const auto &[saved, loaded] : cases) {
+        Model src_model;
+        load_stl((std::string(TEST_DATA_DIR) + "/test_3mf/Prusa.stl").c_str(), &src_model);
+        src_model.add_default_instances();
+        src_model.output_filename_base = saved;
+        const auto path = boost::filesystem::temp_directory_path() / boost::filesystem::unique_path("output-base-%%%%-%%%%.3mf");
+        REQUIRE(store_3mf(path.string().c_str(), &src_model, nullptr, false));
+        Model                     dst_model;
+        DynamicPrintConfig        dst_config;
+        ConfigSubstitutionContext ctxt{ ForwardCompatibilitySubstitutionRule::Disable };
+        boost::optional<Semver>   version;
+        REQUIRE(load_3mf(path.string().c_str(), dst_config, ctxt, &dst_model, false, version));
+        boost::filesystem::remove(path);
+        CHECK(dst_model.output_filename_base == loaded);
+    }
+}
+
 // Returns true if any entry of the zip archive contains the needle.
 static bool zip_contains(const std::string &zip_path, const std::string &needle)
 {

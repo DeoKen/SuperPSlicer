@@ -720,6 +720,13 @@ GCodeSettingsImport import_gcode_settings(const GCodeSettings &settings)
         out.invalid.emplace_back(s.opt_def->opt_key + " = " + s.old_value);
         out.config.erase(s.opt_def->opt_key);
     }
+    // A bed texture / model on a network share: not accessed because a G-code names it, the preset keeps its own
+    // (as stock does for projects and configs, PresetBundle.cpp clear_remote_bed_files()).
+    for (const char *key : { "bed_custom_texture", "bed_custom_model" })
+        if (const ConfigOptionString *opt = out.config.option<ConfigOptionString>(key); opt != nullptr && ! is_local_path(opt->value)) {
+            out.invalid.emplace_back(std::string(key) + " = " + opt->value);
+            out.config.erase(key);
+        }
     std::sort(out.not_imported.begin(), out.not_imported.end());
     return out;
 }

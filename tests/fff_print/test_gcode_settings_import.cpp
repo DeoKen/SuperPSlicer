@@ -154,6 +154,22 @@ TEST_CASE("G-code settings: empty list values are not loaded", "[GCodeSettings]"
     CHECK(imp.config.opt_int("perimeters") == 4);
 }
 
+TEST_CASE("G-code settings: a bed texture on the network is not loaded", "[GCodeSettings]")
+{
+    GCodeSettings settings;
+    settings.generator = "PrusaSlicer";
+    settings.values    = { { "bed_custom_texture", "\\\\\\\\server\\\\share\\\\bed.png" }, { "bed_custom_model", "C:\\\\beds\\\\bed.stl" } };
+    const GCodeSettingsImport imp = import_gcode_settings(settings);
+    CHECK(imp.config.opt_string("bed_custom_model") == "C:\\beds\\bed.stl");
+#ifdef _WIN32
+    CHECK(! imp.config.has("bed_custom_texture"));
+    REQUIRE(imp.invalid.size() == 1);
+    CHECK(imp.invalid.front() == "bed_custom_texture = \\\\server\\share\\bed.png");
+#else
+    CHECK(imp.config.opt_string("bed_custom_texture") == "\\\\server\\share\\bed.png");
+#endif
+}
+
 TEST_CASE("G-code settings: no settings block", "[GCodeSettings]")
 {
     const std::string path = write_temp("G1 X1\nG1 X2\n");

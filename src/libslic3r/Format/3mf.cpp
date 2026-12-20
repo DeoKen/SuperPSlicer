@@ -337,6 +337,20 @@ bool is_valid_object_type(const std::string& type)
 
 namespace Slic3r {
 
+    // Model::output_filename_base of a project is a file name only: it must not choose the folder the G-code is
+    // exported to (as the object names, ModelObject::get_export_filename()).
+    static std::string file_name_only(std::string name)
+    {
+        for (char &c : name)
+            if (c == '/' || c == '\\'
+#ifdef _WIN32
+                || c == ':'
+#endif
+                )
+                c = '_';
+        return name == "." || name == ".." ? std::string() : name;
+    }
+
     // Object and volume configs are loaded key by key, without PrintConfigDef::handle_legacy_composite().
     static void convert_legacy_dynamic_overhangs(ModelConfig &config)
     {
@@ -2283,7 +2297,7 @@ namespace Slic3r {
     bool _3MF_Importer::_handle_end_metadata()
     {
         if (m_curr_metadata_name == SLIC3RPE_OUTPUT_FILENAME_BASE)
-            m_model->output_filename_base = m_curr_characters;
+            m_model->output_filename_base = file_name_only(m_curr_characters);
         else if (m_curr_metadata_name == SLIC3RPE_3MF_VERSION) {
             m_version = (unsigned int)atoi(m_curr_characters.c_str());
             if (m_check_version && (m_version > VERSION_3MF_COMPATIBLE)) {

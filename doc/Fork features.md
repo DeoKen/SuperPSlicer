@@ -1016,6 +1016,8 @@ autosave `Body1_ABS_SuperSlicer.3mf`; that autosave opened exports `Body1_ABS_Su
 (the G-code is then named after the new project).
 A name that already ends with what the file name template adds (copies saved before the name was kept, a project
 saved under its G-code's name, the time stamp of a backup) is used without those additions, so the name never grows.
+The kept name is a file name only (2026-12-20): `/`, `\` and `:` in it are read as `_`, so a project can't choose the
+folder of the G-code (as stock 2.9.8 does for object names).
 
 File > Recent projects shows the newest backups of the last 2 G-code names (one per name), so the backups don't push
 your own projects out of the list: the two backup entries are two different projects, a backup of a third project
@@ -1686,7 +1688,9 @@ unreadable instead of stopping the import. The G-code viewer loads SuperSlicer G
 `avoid_bed_notches`, Klipper limits): the printer preset keeps its own.
 
 An empty list value where values are required (`cooling_slowdown_logic = `, written by G-code from the default config
-before the fix in section 37) is listed as unreadable and the preset keeps its value.
+before the fix in section 37) is listed as unreadable and the preset keeps its value. So is a bed texture or model on a
+network path (`\\server\share`, 2026-12-20): stock 2.9.8 ignores these in projects and configs, so that a file you open can't
+make the slicer connect to a server. Drive letters, mapped network drives included, are loaded.
 
 **How it works.** `libslic3r/GCodeSettingsImport.cpp`: `read_gcode_settings()` reads the key / value pairs of the block
 (tail of the file first, the whole file if needed; binary G-code: the slicer metadata block) and the generator from the
