@@ -856,6 +856,10 @@ bool PrintObject::invalidate_state_by_config_options(
         } else if (
                opt_key == "interface_shells"
             || opt_key == "infill_only_where_needed"
+            || opt_key == "gradual_infill"
+            || opt_key == "gradual_infill_density"
+            || opt_key == "gradual_infill_steps"
+            || opt_key == "gradual_infill_step_height"
             || opt_key == "infill_every_layers"
             || opt_key == "automatic_infill_combination"
             || opt_key == "automatic_infill_combination_max_layer_height"
@@ -1935,6 +1939,15 @@ void PrintObject::bridge_over_infill()
         for (const CandidateSurface &c : candidate_surfaces) {
             surfaces_by_layer[c.layer_index].push_back(c);
         }
+    }
+
+    // Before the infill lines are generated below: the bridges are anchored to the lines of the denser steps.
+    {
+        std::vector<GradualInfillTop> tops;
+        for (const auto &[layer_idx, candidates] : surfaces_by_layer)
+            for (const CandidateSurface &c : candidates)
+                tops.push_back({ this->get_layer(int(layer_idx))->bottom_z(), c.new_polys });
+        this->prepare_gradual_infill(std::move(tops));
     }
 
     // LIGHTNING INFILL SECTION - If lightning infill is used somewhere, we check the areas that are going to be bridges, and those that rely on the 

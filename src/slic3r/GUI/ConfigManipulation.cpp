@@ -312,6 +312,12 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config)
         toggle_field(el, have_infill);
     }
 
+    const bool can_gradual_infill = have_infill && config->option<ConfigOptionPercent>("fill_density")->value < 100 &&
+                                    config->opt_enum<InfillPattern>("fill_pattern") != ipLightning;
+    toggle_field("gradual_infill", can_gradual_infill);
+    for (auto el : { "gradual_infill_density", "gradual_infill_steps", "gradual_infill_step_height" })
+        toggle_field(el, can_gradual_infill && config->opt_bool("gradual_infill"));
+
     toggle_field("infill_every_layers", have_infill && !has_automatic_infill_combination);
     toggle_field("automatic_infill_combination_max_layer_height", have_infill && has_automatic_infill_combination);
 

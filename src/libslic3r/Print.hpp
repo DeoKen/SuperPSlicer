@@ -465,6 +465,8 @@ private:
     void process_external_surfaces();
     void discover_vertical_shells();
     void bridge_over_infill();
+    // Steps of denser sparse infill below the tops (gradual_infill), see Fill/GradualInfill.cpp.
+    void prepare_gradual_infill(std::vector<GradualInfillTop> tops);
     void clip_fill_surfaces();
     void discover_horizontal_shells();
     void combine_infill();

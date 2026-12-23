@@ -51,6 +51,7 @@ const std::vector<std::string> added_config_keys {
     "adaptive_pressure_advance_model", "enable_pressure_advance", "pressure_advance", "adaptive_pressure_advance",
     "calibration_print_group",
     "arachne_classic_outer_wall",
+    "gradual_infill",
 };
 
 // Config keys of stock PrusaSlicer removed by this fork, skipped in the reference files.

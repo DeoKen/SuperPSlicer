@@ -475,6 +475,7 @@ static std::vector<std::string> s_Preset_print_options {
     "avoid_crossing_curled_overhangs", "avoid_crossing_perimeters", "thin_walls", "overhangs", "overhangs_threshold", "overhangs_hysteresis", "overhangs_max_slope", "overhangs_bridge_threshold", "floating_hole_bridges",
     "seam_position", "staggered_inner_seams", "seam_gap_distance", "seam_notch_all", "seam_notch_inner", "seam_notch_outer", "seam_notch_angle",
     "external_perimeters_first", "fill_density", "fill_pattern", "top_fill_pattern", "bottom_fill_pattern", "solid_infill_tile_size",
+    "gradual_infill", "gradual_infill_density", "gradual_infill_steps", "gradual_infill_step_height",
     "scarf_seam_placement", "scarf_seam_only_on_smooth", "scarf_seam_not_near_overhangs", "scarf_seam_overhang_distance","scarf_seam_start_height", "scarf_seam_entire_loop", "scarf_seam_length", "scarf_seam_max_segment_length", "scarf_seam_on_inner_perimeters",
     "infill_every_layers", /*"infill_only_where_needed",*/ "solid_infill_every_layers", "fill_angle", "solid_infill_direction", "rotate_solid_infill_direction", "internal_bridge_shortest_span", "align_infill_direction_to_model", "bridge_angle",
     "solid_infill_below_area", "only_retract_when_crossing_perimeters", "infill_first",

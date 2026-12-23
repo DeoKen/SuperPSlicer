@@ -68,6 +68,7 @@ Contents:
 49. [Fermat spiral solid infill](#49-fermat-spiral-solid-infill)
 50. [Progress 0 % at the top of the file](#50-progress-0--at-the-top-of-the-file)
 51. [Copy settings to several profiles](#51-copy-settings-to-several-profiles)
+52. [Gradual infill under tops](#52-gradual-infill-under-tops)
 25. [Testing](#testing)
 
 ---
@@ -2553,6 +2554,51 @@ backup, then changes them in memory and on disk; `adaptive_pa_model_copy()` merg
 **How to test.** `libslic3r_tests "[PresetCopy]"`: several profiles in memory and on disk, backup, unsaved changes, profiles that
 can't be changed, another number of extruders, measurements. Manually: change a setting of a filament without saving, copy it to
 two others, one of them open in another extruder; look at them in the Filaments tab.
+
+---
+
+## 52. Gradual infill under tops
+
+**What it does.** The sparse infill gets denser in steps below every top, so a low fill density (e.g. 3 %) still carries the
+top surface. For parts where the infill only has to hold up the top and strength doesn't matter. Off by default.
+
+Going up to a top, each step has parallel lines, turned by 90 degrees and closer together than the step below. A step thus only
+bridges the gaps of the step below, down to about 3 mm under the solid layers. Below the steps: the normal fill pattern and density.
+
+**Which fill pattern.** All except Lightning. Best: aligned rectilinear 3 to 5 %, its evenly spaced lines give the lowest step the
+shortest bridges for the least filament (up to 11.5 mm at 3 %, 6.7 mm at 5 %; grid 5 %: 14 mm, cubic and gyroid 5 %: 21 mm).
+Concentric is the worst (50 mm), its lines partly run along those of the lowest step.
+
+**Settings** (Print Settings > Infill > "Gradual infill under tops", also per object, modifier and height range):
+
+| Setting | Default | Meaning |
+|---|---|---|
+| `gradual_infill` | off | on / off |
+| `gradual_infill_density` | 13 % | density of the step right below the solid layers |
+| `gradual_infill_steps` | 3 | number of steps between the fill density and the density above |
+| `gradual_infill_step_height` | 1 mm | height of each step |
+
+- The densities in between are computed: the gap between the lines shrinks by the same factor with every step. Grid 5 % gives
+  4.3 %, 7.5 % and 13 %.
+- The first layer of each step is an internal bridge (its speed, acceleration, fan and `;TYPE:`), with the flow of the infill.
+- The lowest step crosses the lines of the aligned rectilinear infill. With rectilinear, line and zig zag, which turn every layer, it
+  starts one layer later if the layer below has the same direction. That does not work with combined infill layers (long bridges):
+  use aligned rectilinear there.
+- Steps follow the fill angle, the infill anchor, the infill width and the combined infill layers.
+- Fewer steps, or none, when the sparse infill is about as dense as the top step (e.g. grid 20 %: one step, grid 40 %: none).
+  None with Lightning, 0 % and 100 %.
+
+**How it works.** `Fill/GradualInfill.cpp`. The tops are the areas where the slicer makes internal bridges: solid infill on sparse
+infill (`PrintObject::bridge_over_infill()`), thus also small tops partway up, but not steep walls, whose narrow solid strips are
+carried by the wall. `prepare_gradual_infill()` finds for every layer the tops up to steps x height above it. The area of a step is
+the area below these tops plus a margin that grows with each lower step, so that the lines end on lines of the step below. It stays
+within its island, tops up to half a step below a neighbor (engraved text, gentle slopes) share its steps, and strips of sparse infill too narrow for its pattern are added to the step. `group_fills()` (`Fill/Fill.cpp`)
+adds these areas as aligned rectilinear infill and cuts the lines of the sparse infill there. The internal bridges above are
+anchored to the lines of the steps and cross them.
+
+**How to test.** `fff_print_tests "[GradualInfill]"`: densities, areas (islands, two tops), a stepped block (direction, bridges and
+density per step, normal infill elsewhere), other patterns, combined layers, off = same G-code. In the viewer: go down from a
+top, layer by layer; the steps start in the color of the internal bridges.
 
 ---
 

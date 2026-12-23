@@ -33,6 +33,7 @@
 #include "FillTiled.hpp"
 #include "FillLightning.hpp"
 #include "FillEnsuring.hpp"
+#include "GradualInfill.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/BoundingBox.hpp"
 #include "libslic3r/ExPolygon.hpp"
@@ -158,6 +159,10 @@ struct SurfaceFill {
 	Surface 			surface;
 	ExPolygons       	expolygons;
 	SurfaceFillParams	params;
+	// Gradual infill (gradual_infill): the lines of the sparse infill are cut at the steps, the lines of a step are printed as
+	// bridges where the step starts.
+	ExPolygons 			clip;
+	ExPolygons 			bridge_area;
 };
 
 static inline bool fill_type_monotonic(InfillPattern pattern)
@@ -176,6 +181,76 @@ static double region_fill_angle(const PrintRegionConfig &config, const PrintObje
         angle += object.z_rotation();
     // Double: the ironing angle is used as double, as in stock.
     return angle;
+}
+
+// Gradual infill below the tops: add the fills of the steps and cut the lines of the sparse infill there.
+static void add_gradual_infill_steps(const Layer &layer, std::vector<SurfaceFill> &surface_fills)
+{
+    if (std::all_of(layer.regions().begin(), layer.regions().end(), [](const LayerRegion *layerm) { return layerm->gradual_infill().empty(); }))
+        return;
+    std::vector<SurfaceFill> step_fills;
+    for (SurfaceFill &fill : surface_fills) {
+        if (fill.surface.surface_type != stInternal || fill.expolygons.empty())
+            continue;
+        // The layer this fill is printed on, more than one below with combined infill layers.
+        const Layer *lower = &layer;
+        for (int i = std::max<int>(1, fill.surface.thickness_layers); i > 0 && lower != nullptr; -- i)
+            lower = lower->lower_layer;
+        for (size_t region_id = 0; region_id < layer.regions().size(); ++ region_id) {
+            const LayerRegion &layerm = *layer.regions()[region_id];
+            if (layerm.gradual_infill().empty())
+                continue;
+            const std::vector<double> densities = gradual_infill_densities(layerm.region().config());
+            for (const GradualInfillArea &area : layerm.gradual_infill()) {
+                assert(area.step < int(densities.size()));
+                // Without slivers from the clipping of the fills.
+                ExPolygons expolygons = opening_ex(intersection_ex(fill.expolygons, area.expolygons), scaled<float>(0.5 * fill.params.spacing));
+                if (expolygons.empty())
+                    continue;
+                append(fill.clip, expolygons);
+                SurfaceFill step { fill.params };
+                step.region_id      = region_id;
+                step.surface        = fill.surface;
+                step.params.pattern = ipAlignedRectilinear;
+                step.params.density = float(densities[area.step]);
+                // Every step crosses the one below, the lowest step the lines of the (aligned) sparse infill.
+                step.params.angle  += float((densities.size() - area.step) % 2 == 0 ? 0. : 0.5 * PI);
+                if (lower != nullptr) {
+                    // Where the step starts: over sparse infill that is not of this step.
+                    Polygons lower_sparse, lower_step;
+                    for (const LayerRegion *lower_layerm : lower->regions()) {
+                        polygons_append(lower_sparse, to_polygons(lower_layerm->fill_surfaces().filter_by_types({ stInternal, stInternalVoid })));
+                        for (const GradualInfillArea &lower_area : lower_layerm->gradual_infill())
+                            if (lower_area.step == area.step)
+                                polygons_append(lower_step, to_polygons(lower_area.expolygons));
+                    }
+                    const double line_distance = fill.params.spacing * 100. / step.params.density;
+                    // A step below a slope grows a little with every layer, these lines go on from the layer below.
+                    step.bridge_area = offset_ex(opening_ex(diff_ex(intersection(expolygons, lower_sparse), lower_step), scaled<float>(line_distance)),
+                        scaled<float>(fill.params.spacing));
+                }
+                step.expolygons = std::move(expolygons);
+                step_fills.emplace_back(std::move(step));
+            }
+        }
+        if (! fill.clip.empty()) {
+            fill.clip = union_safety_offset_ex(fill.clip);
+            // Nothing left of the sparse infill?
+            if (opening_ex(diff_ex(fill.expolygons, fill.clip), scaled<float>(0.5 * fill.params.spacing)).empty())
+                fill.expolygons.clear();
+        }
+    }
+    append(surface_fills, std::move(step_fills));
+}
+
+// Cut the lines of the sparse infill at the steps of the gradual infill, without leaving bits of lines.
+static void clip_gradual_infill(const SurfaceFill &fill, Polylines &polylines)
+{
+    if (fill.clip.empty())
+        return;
+    polylines = diff_pl(polylines, fill.clip);
+    const double min_length = scaled<double>(2. * fill.params.spacing);
+    polylines.erase(std::remove_if(polylines.begin(), polylines.end(), [min_length](const Polyline &pl) { return pl.length() < min_length; }), polylines.end());
 }
 
 std::vector<SurfaceFill> group_fills(const Layer &layer)
@@ -396,6 +471,8 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
             }
     }
 
+    add_gradual_infill_steps(layer, surface_fills);
+
     return surface_fills;
 }
 
@@ -601,6 +678,7 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
                     thick_polylines = f->fill_surface_arachne(&surface_fill.surface, params);
                 else
 				    polylines = f->fill_surface(&surface_fill.surface, params);
+                clip_gradual_infill(surface_fill, polylines);
 			} catch (InfillFailedException &) {
 			}
             if (!polylines.empty() || !thick_polylines.empty()) {
@@ -662,6 +740,24 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
                     }
                     layerm.m_fills.entities.push_back(eec);
                 } else {
+                    if (! surface_fill.bridge_area.empty()) {
+                        // The first layer of a step of the gradual infill, over the gaps of the step below: with the flow of the
+                        // sparse infill, but the speed, acceleration and fan of the internal bridges.
+                        if (Polylines bridges = intersection_pl(polylines, surface_fill.bridge_area); ! bridges.empty()) {
+                            polylines = diff_pl(polylines, surface_fill.bridge_area);
+                            auto *eec_bridges = polylines.empty() ? eec : new ExtrusionEntityCollection();
+                            eec_bridges->no_sort = eec->no_sort;
+                            extrusion_entities_append_paths(
+                                eec_bridges->entities, std::move(bridges),
+                                ExtrusionAttributes{
+                                    ExtrusionRole::InternalBridgeInfill,
+                                    ExtrusionFlow{ flow_mm3_per_mm, float(flow_width), surface_fill.params.flow.height() },
+                                    f->is_self_crossing()
+                                }, !params.prefer_clockwise_movements);
+                            if (eec_bridges != eec)
+                                layerm.m_fills.entities.push_back(eec_bridges);
+                        }
+                    }
                     // When prefer_clockwise_movements is true, we have to ensure that extrusion paths will not be reversed during path planning.
                     extrusion_entities_append_paths(
                         eec->entities, std::move(polylines),
@@ -811,6 +907,7 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
             surface_fill.surface.expolygon = std::move(expoly);
             try {
                 Polylines polylines = f->fill_surface(&surface_fill.surface, params);
+                clip_gradual_infill(surface_fill, polylines);
                 sparse_infill_polylines.insert(sparse_infill_polylines.end(), polylines.begin(), polylines.end());
             } catch (InfillFailedException &) {}
         }

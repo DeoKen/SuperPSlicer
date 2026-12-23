@@ -1569,6 +1569,49 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(12));
 
+    def = this->add("gradual_infill", coBool);
+    def->label = L("Gradual infill under tops");
+    def->category = L("Infill");
+    def->tooltip = L("Makes the sparse infill denser in steps below every top, so that a low fill density still gives a good top surface. "
+                     "Each step is made of parallel lines, turned by 90 degrees and closer together than the step below. The first layer "
+                     "of each step is printed as an internal bridge. Below the steps the normal fill pattern and density are used, "
+                     "for example Aligned Rectilinear at 3 to 5%. It does nothing when the sparse infill is already about as dense as the steps "
+                     "(Aligned Rectilinear above about 10%, Grid above about 20%), "
+                     "nor with the Lightning pattern.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
+    def = this->add("gradual_infill_density", coPercent);
+    def->label = L("Gradual infill density under the top");
+    def->category = L("Infill");
+    def->tooltip = L("Density of the step right below the solid layers. The solid layers bridge the gaps between its lines: about 3 mm at 13% "
+                     "with 0.4 mm lines, 2 mm at 20%. The steps below get densities in between this one and the fill density.");
+    def->sidetext = L("%");
+    def->min = 5;
+    def->max = 60;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionPercent(13));
+
+    def = this->add("gradual_infill_steps", coInt);
+    def->label = L("Gradual infill steps");
+    def->category = L("Infill");
+    def->tooltip = L("Number of steps from the fill density to the density under the top. More steps are more gradual: each has shorter bridges. "
+                     "Fewer steps are used when the fill density is already close to the density under the top.");
+    def->min = 1;
+    def->max = 6;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionInt(3));
+
+    def = this->add("gradual_infill_step_height", coFloat);
+    def->label = L("Gradual infill step height");
+    def->category = L("Infill");
+    def->tooltip = L("Height of each step. It needs a few layers to level out the lines that sagged where the step starts.");
+    def->sidetext = L("mm");
+    def->min = 0.2;
+    def->max = 20;
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionFloat(1));
+
     def = this->add("external_perimeter_extrusion_width", coFloatOrPercent);
     def->label = L("External perimeters");
     def->category = L("Extrusion Width");
