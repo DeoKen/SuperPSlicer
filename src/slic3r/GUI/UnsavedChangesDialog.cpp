@@ -1116,7 +1116,7 @@ static wxString graph_to_string(const GraphData &graph)
     return out;
 }
 
-static wxString get_string_value(std::string opt_key, const DynamicPrintConfig& config)
+wxString get_string_value(std::string opt_key, const DynamicPrintConfig& config)
 {
     size_t opt_idx = get_id_from_opt_key(opt_key);
     opt_key = get_pure_opt_key(opt_key);

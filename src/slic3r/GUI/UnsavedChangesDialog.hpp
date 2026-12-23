@@ -344,6 +344,9 @@ public:
 };
 
 
+// The value of an option as text. opt_key "key#n" for one value of a vector.
+wxString get_string_value(std::string opt_key, const DynamicPrintConfig& config);
+
 //------------------------------------------
 //          DiffPresetDialog
 //------------------------------------------

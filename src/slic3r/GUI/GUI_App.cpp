@@ -83,6 +83,7 @@
 #include "../Utils/WinRegistry.hpp"
 #include "slic3r/Config/Snapshot.hpp"
 #include "ConfigSnapshotDialog.hpp"
+#include "CopySettingsDialog.hpp"
 #include "FirmwareDialog.hpp"
 #include "slic3r/GUI/Preferences.hpp" // IWYU pragma: keep
 #include "Tab.hpp"
@@ -2727,6 +2728,7 @@ wxMenu* GUI_App::get_config_menu(MainFrame* main_frame)
         local_menu->Append(config_id_base + ConfigMenuWizard, config_wizard_name + dots, config_wizard_tooltip);
         local_menu->Append(config_id_base + ConfigMenuSnapshots, _L("&Configuration Snapshots") + dots, _L("Inspect / activate configuration snapshots"));
         local_menu->Append(config_id_base + ConfigMenuTakeSnapshot, _L("Take Configuration &Snapshot"), _L("Capture a configuration snapshot"));
+        local_menu->Append(config_id_base + ConfigMenuCopySettings, _L("Copy Settings to Profiles") + dots, _L("Copy settings of one profile to several others"));
         local_menu->Append(config_id_base + ConfigMenuUpdateConf, _L("Check for Configuration Updates"), _L("Check for configuration updates"));
         local_menu->Append(config_id_base + ConfigMenuUpdateApp, _L("Check for Application Updates"), _L("Check for new version of application"));
 #if defined(__linux__) && defined(SLIC3R_DESKTOP_INTEGRATION) 
@@ -2769,6 +2771,9 @@ wxMenu* GUI_App::get_config_menu(MainFrame* main_frame)
             show_desktop_integration_dialog();
             break;   
 #endif
+        case ConfigMenuCopySettings:
+            CopySettingsDialog(mainframe).ShowModal();
+            break;
         case ConfigMenuTakeSnapshot:
             // Take a configuration snapshot.
             if (wxString action_name = _L("Taking a configuration snapshot");

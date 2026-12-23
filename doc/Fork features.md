@@ -67,6 +67,7 @@ Contents:
 48. [Solid infill in tiles](#48-solid-infill-in-tiles)
 49. [Fermat spiral solid infill](#49-fermat-spiral-solid-infill)
 50. [Progress 0 % at the top of the file](#50-progress-0--at-the-top-of-the-file)
+51. [Copy settings to several profiles](#51-copy-settings-to-several-profiles)
 25. [Testing](#testing)
 
 ---
@@ -2510,6 +2511,48 @@ would stay at 0 % for the whole print.
 **How it works.** `custom_gcode_has_m73()` and the start of `_do_export()` in `GCode.cpp`.
 
 **How to test.** `fff_print_tests "[M73Start]"`.
+
+---
+
+## 51. Copy settings to several profiles
+
+**What it does.** Configuration > Copy Settings to Profiles... copies ticked settings of one profile to all the ticked profiles
+at once (Window > Compare Presets does one profile at a time). It replaces the scripts `Copy settings.bat` and
+`Copy pressure advance.bat` (`Stuff/Scripts`); the slicer stays open and the settings tabs show the new values right away.
+
+**The window.**
+- Profiles: print settings, filaments or printers (materials for a resin printer); it opens with the ones of the settings tab
+  shown. "Copy from" starts with the profile in use. If it has unsaved changes, "(modified)", the values as
+  shown in the settings tab are copied.
+- To: the profiles to change, only the user's own (not the ones that come with the program). "Same type" ticks the filaments of
+  the same type (PLA, ABS...).
+- Settings: name, page and group, the value to copy and the values the ticked profiles have now (with none ticked: all the others). "Only
+  the ones that differ" hides the rest, ticked ones stay in the list. Find searches the name, page and key. Select a row to see
+  below which profile has which value, in full.
+- "Tick shown" ticks everything in the list except the compatible printers / print profiles (e.g. the nozzle), these are only
+  copied when ticked one by one. Never copied, so not listed: the parent profile, the profile's name, printer model / variant /
+  vendor, filament vendor.
+- Copy... shows a summary first. A profile to change that is open with unsaved changes: Save, Discard or Cancel.
+
+**Adaptive pressure advance measurements** (`adaptive_pressure_advance_model`, section 46) are never overwritten as a whole:
+- Replace their measurements: the ticked profiles get the measurements for every nozzle diameter the copied profile has.
+- Add: they also keep their own accelerations that the copied profile doesn't have.
+- Their other nozzle diameters stay in both cases, and a profile without measurements changes nothing.
+
+**Backup.** Before writing, the folder of these profiles is copied to `profile-backup-<date>` in the settings folder (Help > Show
+Configuration Folder), as the scripts did. If a profile can't be changed or written, nothing is changed.
+
+A printer keeps its number of extruders: values per extruder are cut or filled up. No setting is added and the G-code of a
+profile is not affected.
+
+**How it works.** `libslic3r/PresetCopy.cpp`: `copy_settings_to_presets()` computes and checks all the new profiles, makes the
+backup, then changes them in memory and on disk; `adaptive_pa_model_copy()` merges the measurements. The window is
+`GUI/CopySettingsDialog.cpp`; the values are shown by `get_string_value()` of Compare Presets, the pages come from the search
+(`OptionsSearcher::find_group_and_category()`). After copying it updates what saving a profile updates (`Tab::save_preset()`).
+
+**How to test.** `libslic3r_tests "[PresetCopy]"`: several profiles in memory and on disk, backup, unsaved changes, profiles that
+can't be changed, another number of extruders, measurements. Manually: change a setting of a filament without saving, copy it to
+two others, one of them open in another extruder; look at them in the Filaments tab.
 
 ---
 

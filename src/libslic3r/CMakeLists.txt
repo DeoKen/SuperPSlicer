@@ -334,6 +334,8 @@ set(SLIC3R_SOURCES
     Preset.hpp
     PresetBundle.cpp
     PresetBundle.hpp
+    PresetCopy.cpp
+    PresetCopy.hpp
     PercentValue.cpp
     PercentValue.hpp
     PressureCalibration.cpp

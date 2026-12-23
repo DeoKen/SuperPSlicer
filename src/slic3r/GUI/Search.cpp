@@ -549,6 +549,17 @@ void OptionsSearcher::add_key(const std::string& opt_key, Preset::Type type, con
     groups_and_categories[get_key(opt_key, type)] = GroupAndCategory{group, category};
 }
 
+bool OptionsSearcher::find_group_and_category(const std::string& opt_key, Preset::Type type, GroupAndCategory& out) const
+{
+    // Options with a value per extruder or mode are kept as "key#0", "key#1".
+    for (const std::string& key : { opt_key, opt_key + "#0" })
+        if (auto it = groups_and_categories.find(get_key(key, type)); it != groups_and_categories.end() && ! it->second.category.IsEmpty()) {
+            out = it->second;
+            return true;
+        }
+    return false;
+}
+
 
 //------------------------------------------
 //          SearchDialog

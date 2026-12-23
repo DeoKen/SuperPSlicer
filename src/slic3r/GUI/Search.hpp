@@ -130,6 +130,9 @@ public:
 
     void add_key(const std::string& opt_key, Preset::Type type, const wxString& group, const wxString& category);
 
+    // Fork: the page and group of an option in the settings tabs, false if it has none.
+    bool find_group_and_category(const std::string& opt_key, Preset::Type type, GroupAndCategory& out) const;
+
     size_t size() const         { return found_size(); }
 
     const FoundOption& operator[](const size_t pos) const noexcept { return found[pos]; }
