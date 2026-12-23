@@ -956,6 +956,7 @@ bool PrintObject::invalidate_state_by_config_options(
             steps.emplace_back(posSlice);
         } else if (
                opt_key == "seam_position"
+            || opt_key == "seam_avoid_overhangs"
             || opt_key == "scarf_seam_placement"
             || opt_key == "seam_notch_all"
             || opt_key == "seam_notch_inner"

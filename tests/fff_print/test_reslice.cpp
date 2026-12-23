@@ -171,7 +171,7 @@ const std::vector<std::string> fork_keys {
     "overhangs_bridge_threshold", "overhangs_dynamic_fan_speed", "overhangs_dynamic_speed", "overhangs_fan_speed",
     "overhangs_graph_range", "overhangs_hysteresis", "overhangs_max_slope", "overhangs_speed", "overhangs_threshold",
     "perimeter_acceleration", "perimeter_fan_speed", "pressure_advance", "region_gcode", "rotate_solid_infill_direction",
-    "scarf_seam_not_near_overhangs", "scarf_seam_overhang_distance", "seam_notch_all", "seam_notch_angle", "seam_notch_inner",
+    "scarf_seam_not_near_overhangs", "scarf_seam_overhang_distance", "seam_avoid_overhangs", "seam_notch_all", "seam_notch_angle", "seam_notch_inner",
     "seam_notch_outer", "small_area_infill_flow_compensation", "small_area_infill_flow_compensation_model",
     "small_perimeter_max_length", "small_perimeter_min_length", "solid_infill_acceleration", "solid_infill_direction",
     "solid_infill_fan_speed", "solid_infill_tile_size", "support_material_acceleration", "support_material_fan_speed",

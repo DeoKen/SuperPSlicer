@@ -70,6 +70,7 @@ Contents:
 51. [Copy settings to several profiles](#51-copy-settings-to-several-profiles)
 52. [Gradual infill under tops](#52-gradual-infill-under-tops)
 53. [Arches infill](#53-arches-infill)
+54. [Avoid seams on overhangs](#54-avoid-seams-on-overhangs)
 25. [Testing](#testing)
 
 ---
@@ -827,7 +828,7 @@ No setting, the G-code is unchanged. Measured on the box from PrusaSlicer issue 
 `Seams::Placer::init()` reads: per object the step timestamps (any re-slice or new perimeters changes them; the external
 perimeter width it reads invalidates the perimeters), `seam_position`, the object transformation and the seam painting
 timestamp of every volume (seam painting and `seam_position` only invalidate the G-code export), plus
-`staggered_inner_seams`, `elefant_foot_compensation` and `raft_layers`. Same key: reuse, otherwise compute as stock.
+`seam_avoid_overhangs`, `staggered_inner_seams`, `elefant_foot_compensation` and `raft_layers`. Same key: reuse, otherwise compute as stock.
 Scarf seam and other region settings are read when a seam is placed, not cached.
 
 **How to test.** `fff_print_tests "[SeamPlacerCache]"`: after a fan / speed change the placer is reused and the G-code
@@ -2627,6 +2628,35 @@ over the infill are made (they are anchored to the lines) and with the final are
 
 **How to test.** `fff_print_tests "[ArchesInfill]"`: lengths, every line carried by the layer below, leaning lines, walls that change with the
 height, turned lines, a sliced block with gradual and combined infill. In the viewer: go down from a top.
+
+---
+
+## 54. Avoid seams on overhangs
+
+**What it does.** Stock PrusaSlicer only keeps seams away from walls that lean out by more than 55 degrees from vertical, and "Nearest" takes
+a corner on an overhang before a supported point without a corner. With this option:
+
+- the limit is 30 degrees, for every seam position (aligned, rear, nearest, random);
+- "Nearest" only takes a corner that is not on an overhang, otherwise the nearest supported point;
+- if the whole loop hangs over, the seam goes where it hangs over the least.
+
+**Settings.** `seam_avoid_overhangs` (Print Settings > Layers and perimeters > Advanced, row "Seam": *Avoid overhangs*), default off =
+stock seams. Per print and per object.
+
+- The seam moves sideways where an overhang starts, an aligned or rear seam is not one straight line there.
+- Seam painting and seam attractors (section 35) decide first. An attractor puts the seam on an overhang if that is the nearest point.
+- The scarf joint uses the same limit: "Plain seam near overhangs or corners" (section 41) then also counts slopes above 30 degrees.
+
+**How it works.** `GCode/SeamPerimeters.cpp`. The seam placer sorts the points of each outer line into embedded, common and overhang, and takes
+an overhang last. With the option, `sample_overhang_angles()` adds points every 0.2 mm along the edges and computes for each the angle from the wall of
+the layer below; `classify_overhangs_by_angle()` marks a point as overhang above 30 degrees and more than 5 degrees above the best point of
+the loop (separately for enforced, normal and blocked points). Points closer than 0.5 mm to an overhang are avoided too, if others are left: the seam is on the line,
+half its width inside the outline, and would end up on the overhanging side of a corner. So a loop always has a point left, and an evenly leaning wall doesn't move
+the seam because of tiny differences. The corner rule is in `NearestCorner` (`SeamPlacer.cpp`). The setting only invalidates the G-code export
+and is part of the seam placer cache key (section 21).
+
+**How to test.** `fff_print_tests "[SeamAvoidOverhangs]"`: a block with one leaning side and one with all sides leaning (every seam position), a
+corner on an overhang with "Nearest", an evenly leaning wall, painting. In the viewer: show the seams, compare with the option off.
 
 ---
 

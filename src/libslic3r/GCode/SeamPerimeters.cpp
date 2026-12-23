@@ -1,5 +1,7 @@
 #include <oneapi/tbb/blocked_range.h>
 #include <oneapi/tbb/parallel_for.h>
+#include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <iterator>
 #include <tuple>
@@ -225,16 +227,8 @@ PerimeterPoints classify_overhangs(
     return result;
 }
 
-PerimeterPoints classify_points(
-    PerimeterPoints &&points,
-    const Geometry::Overhangs &overhangs,
-    const double embedding_threshold,
-    const LayerInfo& layer_info,
-    const double overhang_threshold
-) {
-    PerimeterPoints result{classify_overhangs(std::move(points), overhangs, layer_info, overhang_threshold)};
-
-    for (PerimeterPoint& point : result) {
+void classify_embedded(PerimeterPoints &points, const double embedding_threshold, const LayerInfo &layer_info) {
+    for (PerimeterPoint& point : points) {
         if (point.classification != PointClassification::common) {
             continue;
         }
@@ -249,7 +243,17 @@ PerimeterPoints classify_points(
 
         point.classification = PointClassification::embedded;
     }
+}
 
+PerimeterPoints classify_points(
+    PerimeterPoints &&points,
+    const Geometry::Overhangs &overhangs,
+    const double embedding_threshold,
+    const LayerInfo& layer_info,
+    const double overhang_threshold
+) {
+    PerimeterPoints result{classify_overhangs(std::move(points), overhangs, layer_info, overhang_threshold)};
+    classify_embedded(result, embedding_threshold, layer_info);
     return result;
 }
 
@@ -327,6 +331,93 @@ PerimeterPoints get_perimeter_points(const std::vector<Vec2d> &points){
         }
     );
     return perimeter_points;
+}
+
+// Fork (seam_avoid_overhangs): points along the edges, at most max_distance apart, with their overhang angle.
+PerimeterPoints sample_overhang_angles(
+    const PerimeterPoints &points, const LayerInfo &layer_info, const double overhang_threshold, const double max_distance
+) {
+    PerimeterPoints result;
+    for (std::size_t index{0}; index < points.size(); ++index) {
+        result.push_back(points[index]);
+        const Vec2d &next_point{points[index == points.size() - 1 ? 0 : index + 1].position};
+        for (const Vec2d &edge_point : Geometry::oversample_edge(points[index].position, next_point, max_distance)) {
+            PerimeterPoint point;
+            point.position = edge_point;
+            result.push_back(point);
+        }
+    }
+    if (layer_info.previous_distancer) {
+        const double supported_distance{layer_info.height * std::tan(overhang_threshold)};
+        for (PerimeterPoint &point : result) {
+            // The unsigned distance is much faster, and enough near the wall of the layer below.
+            const double distance{layer_info.previous_distancer->distance_from_lines<false>(point.position)};
+            point.overhang_angle = distance <= supported_distance ?
+                std::atan2(distance, layer_info.height) :
+                get_overhang_angle(point.position, *layer_info.previous_distancer, layer_info.height);
+        }
+    }
+    return result;
+}
+
+// Fork (seam_avoid_overhangs): a point is an overhang when it leans out by more than the threshold and by more than the best
+// point of the same type (painted or not) plus a tolerance. So there is always a point left, and an evenly leaning wall
+// doesn't push the seam around because of tiny differences.
+// The points closer than margin to an overhang, along the perimeter, are avoided too if others are left: the seam is on the
+// line, half its width inside the outline, so next to a corner it would end up on the overhanging side.
+void classify_overhangs_by_angle(PerimeterPoints &points, const double overhang_threshold, const double margin) {
+    const double tolerance{Slic3r::Geometry::deg2rad(5.0)};
+    for (const PointType type : {PointType::enforcer, PointType::common, PointType::blocker}) {
+        double smallest{std::numeric_limits<double>::infinity()};
+        for (const PerimeterPoint &point : points) {
+            if (point.type == type) {
+                smallest = std::min(smallest, point.overhang_angle);
+            }
+        }
+        const double limit{std::max(overhang_threshold, smallest + tolerance)};
+        for (PerimeterPoint &point : points) {
+            if (point.type == type) {
+                point.classification = point.overhang_angle > limit ? PointClassification::overhang : PointClassification::common;
+            }
+        }
+    }
+
+    std::vector<char> near_overhang(points.size(), false);
+    for (std::size_t index{0}; index < points.size(); ++index) {
+        if (points[index].classification == PointClassification::overhang) {
+            continue;
+        }
+        double distance{0.0};
+        std::size_t previous{index};
+        const auto visitor{[&](const std::size_t next) {
+            distance += (points[next].position - points[previous].position).norm();
+            previous = next;
+            if (distance > margin) {
+                return true;
+            }
+            if (points[next].classification == PointClassification::overhang) {
+                near_overhang[index] = true;
+            }
+            return bool(near_overhang[index]);
+        }};
+        Geometry::visit_forward(index, points.size(), visitor);
+        if (!near_overhang[index]) {
+            distance = 0.0;
+            previous = index;
+            Geometry::visit_backward(index, points.size(), visitor);
+        }
+    }
+    for (const PointType type : {PointType::enforcer, PointType::common, PointType::blocker}) {
+        bool any_left{false};
+        for (std::size_t index{0}; index < points.size(); ++index) {
+            any_left = any_left || (points[index].type == type && !near_overhang[index] && points[index].classification != PointClassification::overhang);
+        }
+        for (std::size_t index{0}; any_left && index < points.size(); ++index) {
+            if (points[index].type == type && near_overhang[index]) {
+                points[index].classification = PointClassification::overhang;
+            }
+        }
+    }
 }
 
 } // namespace Slic3r::Seams::Perimeters::Impl
@@ -488,13 +579,15 @@ Perimeter Perimeter::create(
 
     PerimeterPoints perimeter_points{Impl::get_perimeter_points(points)};
 
-    perimeter_points = Impl::classify_points(
-        std::move(perimeter_points),
-        overhangs,
-        params.embedding_threshold,
-        layer_info,
-        params.overhang_threshold
-    );
+    if (!params.avoid_overhangs) {
+        perimeter_points = Impl::classify_points(
+            std::move(perimeter_points),
+            overhangs,
+            params.embedding_threshold,
+            layer_info,
+            params.overhang_threshold
+        );
+    }
 
     const auto is_painted{[&](const Vec3f &point, const double radius) {
         return painting.is_enforced(point, radius) || painting.is_blocked(point, radius);
@@ -507,7 +600,16 @@ Perimeter Perimeter::create(
         params.oversampling_max_distance
     );
 
+    if (params.avoid_overhangs) {
+        perimeter_points = Impl::sample_overhang_angles(perimeter_points, layer_info, params.overhang_threshold, params.oversampling_max_distance);
+    }
+
     perimeter_points = Impl::get_point_types(perimeter_points, painting, layer_info.slice_z, params.painting_radius);
+
+    if (params.avoid_overhangs) {
+        Impl::classify_overhangs_by_angle(perimeter_points, params.overhang_threshold, 0.5);
+        Impl::classify_embedded(perimeter_points, params.embedding_threshold, layer_info);
+    }
 
     perimeter_points = Impl::remove_redundant_points(perimeter_points, params.simplification_epsilon);
 

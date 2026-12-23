@@ -42,7 +42,13 @@ ObjectLayerPerimeters get_perimeters(
         const std::vector<Geometry::BoundedPolygons> projected{
             Geometry::project_to_geometry(extrusions, params.max_distance)
         };
-        Perimeters::LayerPerimeters perimeters{Perimeters::create_perimeters(projected, layer_infos, painting, params.perimeter)};
+        // Fork: seam_avoid_overhangs, a stricter limit than the one of get_params().
+        Perimeters::PerimeterParams perimeter_params{params.perimeter};
+        if (print_object->config().seam_avoid_overhangs.value) {
+            perimeter_params.avoid_overhangs = true;
+            perimeter_params.overhang_threshold = Slic3r::Geometry::deg2rad(30.0);
+        }
+        Perimeters::LayerPerimeters perimeters{Perimeters::create_perimeters(projected, layer_infos, painting, perimeter_params)};
 
         throw_if_canceled();
         result.emplace(print_object, std::move(perimeters));
@@ -537,12 +543,17 @@ boost::variant<Point, Scarf::Scarf> finalize_seam_position(
 
 struct NearestCorner {
     Vec2d prefered_position;
+    // Fork (seam_avoid_overhangs): no corner on an overhang, a supported point without a corner is better.
+    bool avoid_overhangs{false};
 
     std::optional<SeamChoice> operator()(
         const Perimeters::Perimeter &perimeter,
         const Perimeters::PointType point_type,
         const Perimeters::PointClassification point_classification
     ) const {
+        if (avoid_overhangs && point_classification == Perimeters::PointClassification::overhang) {
+            return std::nullopt;
+        }
         std::optional<SeamChoice> corner_candidate;
         double min_distance{std::numeric_limits<double>::infinity()};
         for (std::size_t i{0}; i < perimeter.positions.size(); ++i) {
@@ -565,7 +576,8 @@ std::pair<SeamChoice, std::size_t> place_seam_near(
     const std::vector<Perimeters::BoundedPerimeter> &layer_perimeters,
     const ExtrusionLoop &loop,
     const Point &position,
-    const double max_detour
+    const double max_detour,
+    const bool avoid_overhangs
 ) {
     BoundingBoxes choose_from;
     choose_from.reserve(layer_perimeters.size());
@@ -578,7 +590,7 @@ std::pair<SeamChoice, std::size_t> place_seam_near(
     const std::size_t choice_index{
         Geometry::pick_closest_bounding_box(loop_polygon.bounding_box(), choose_from).first};
 
-    const NearestCorner nearest_corner{unscaled(position)};
+    const NearestCorner nearest_corner{unscaled(position), avoid_overhangs};
     const std::optional<SeamChoice> corner_choice{
         Seams::maybe_choose_seam_point(layer_perimeters[choice_index].perimeter, nearest_corner)};
 
@@ -640,7 +652,7 @@ boost::variant<Point, Scarf::Scarf> Placer::place_seam(
         const std::vector<Perimeters::BoundedPerimeter> &perimeters{
             this->perimeters_per_layer.at(po)[layer_index]};
         const auto [seam_choice, perimeter_index] =
-            place_seam_near(perimeters, loop, last_pos, this->params.max_nearest_detour);
+            place_seam_near(perimeters, loop, last_pos, this->params.max_nearest_detour, po->config().seam_avoid_overhangs.value);
         return finalize_seam_position(
             loop, region, attract(seam_choice, perimeters[perimeter_index].perimeter), perimeters[perimeter_index].perimeter,
             this->params.staggered_inner_seams, flipped, thick_bridges

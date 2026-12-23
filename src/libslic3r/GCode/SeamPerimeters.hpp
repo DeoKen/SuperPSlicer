@@ -73,6 +73,8 @@ struct PerimeterPoint {
     PointType type{PointType::common};
     PointClassification classification{PointClassification::common};
     AngleType angle_type{AngleType::smooth};
+    // Fork, only with PerimeterParams::avoid_overhangs: how far the wall leans out from vertical here, radians.
+    double overhang_angle{};
 };
 
 using PerimeterPoints = std::vector<PerimeterPoint>;
@@ -121,6 +123,9 @@ struct PerimeterParams
     double oversampling_max_distance{};
     double embedding_threshold{};
     double overhang_threshold{};
+    // Fork (seam_avoid_overhangs): classify the points along the edges too, by their overhang angle alone, and always
+    // leave the points that lean out the least.
+    bool avoid_overhangs{false};
     double convex_threshold{};
     double concave_threshold{};
     double painting_radius{};

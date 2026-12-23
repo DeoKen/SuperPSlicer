@@ -52,6 +52,7 @@ const std::vector<std::string> added_config_keys {
     "calibration_print_group",
     "arachne_classic_outer_wall",
     "gradual_infill",
+    "seam_avoid_overhangs",
 };
 
 // Config keys of stock PrusaSlicer removed by this fork, skipped in the reference files.

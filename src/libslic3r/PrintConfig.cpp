@@ -3680,6 +3680,17 @@ void PrintConfigDef::init_fff_params()
     def->mode = comSimple;
     def->set_default_value(new ConfigOptionEnum<SeamPosition>(spAligned));
 
+    def = this->add("seam_avoid_overhangs", coBool);
+    def->label = L("Avoid seams on overhangs");
+    def->category = L("Layers and Perimeters");
+    def->tooltip = L("Put the seams where the wall leans out by less than 30 degrees from vertical, for every seam position. "
+                     "Without this option only walls leaning out by more than 55 degrees are avoided, and \"Nearest\" prefers "
+                     "a corner on an overhang to a supported point without a corner. When the whole perimeter hangs over, "
+                     "the seam goes where it hangs over the least. The seam moves sideways where an overhang starts, so an aligned "
+                     "or rear seam is not one straight line there. Seam painting and seam attractors still decide first.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
+
     def = this->add("staggered_inner_seams", coBool);
     def->label = L("Staggered inner seams");
     // TRN PrintSettings: "Staggered inner seams"

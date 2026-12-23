@@ -1773,7 +1773,7 @@ void TabPrint::build()
         optgroup->append_line(line);
 
         optgroup = page->new_optgroup(L("Advanced"));
-        append_labelled_line(optgroup, L("Seam"), { { "seam_position", L("Position") }, { "seam_gap_distance", L("Gap") } }, category_path + "seam-position", -1);
+        append_labelled_line(optgroup, L("Seam"), { { "seam_position", L("Position") }, { "seam_gap_distance", L("Gap") }, { "seam_avoid_overhangs", L("Avoid overhangs") } }, category_path + "seam-position", -1);
         optgroup->append_single_option_line("staggered_inner_seams", category_path + "staggered-inner-seams");
         append_labelled_line(optgroup, L("Seam notch"), { { "seam_notch_inner", L("Round holes") }, { "seam_notch_outer", L("Round perimeters") }, { "seam_notch_all", L("All") }, { "seam_notch_angle", L("Max angle") } });
 
