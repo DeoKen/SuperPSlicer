@@ -58,7 +58,17 @@ struct GLine
     int    angle() const { return (int(std::lround(std::atan2(b.y() - a.y(), b.x() - a.x()) * 180. / M_PI)) + 360) % 180; }
 };
 
-std::vector<GLine> slice_lines(std::initializer_list<ConfigBase::SetDeserializeItem> items, std::string *out = nullptr)
+// 40 x 40 mm, the top rises from 8 to 15 mm (10 degrees, 1.1 mm per layer).
+TriangleMesh sloped_block()
+{
+    indexed_triangle_set its = its_make_cube(40., 40., 8.);
+    for (stl_vertex &v : its.vertices)
+        if (v.z() > 1.f && v.x() > 1.f)
+            v.z() = 15.f;
+    return TriangleMesh(its);
+}
+
+std::vector<GLine> slice_lines(std::initializer_list<ConfigBase::SetDeserializeItem> items, std::string *out = nullptr, const TriangleMesh &mesh = stepped_block())
 {
     DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
     config.set_deserialize_strict({ { "layer_height", "0.2" }, { "first_layer_height", "0.2" }, { "fill_density", "5%" }, { "fill_pattern", "grid" },
@@ -66,7 +76,7 @@ std::vector<GLine> slice_lines(std::initializer_list<ConfigBase::SetDeserializeI
     config.set_deserialize_strict(items);
     Print print;
     Model model;
-    init_print({ stepped_block() }, print, model, config);
+    init_print({ mesh }, print, model, config);
     const std::string gcode = Test::gcode(print);
     if (out)
         *out = gcode;
@@ -223,6 +233,28 @@ TEST_CASE("Gradual infill: the lowest step crosses the layer below with patterns
             CHECK(length(lines, start, true, 135) > 4. * length(lines, start, true, 45));
             CHECK(length(lines, start - 0.2, true, 45) > length(lines, start - 0.2, true, 135));
         }
+}
+
+TEST_CASE("Gradual infill: steps below a gentle slope", "[GradualInfill]") {
+    // The solid infill grows by a few lines per layer over the sparse infill, there are no internal bridges.
+    const std::vector<GLine> stock = slice_lines({ { "fill_pattern", "alignedrectilinear" } }, nullptr, sloped_block());
+    const std::vector<GLine> lines = slice_lines({ { "fill_pattern", "alignedrectilinear" }, { "gradual_infill", "1" } }, nullptr, sloped_block());
+    CHECK(std::none_of(stock.begin(), stock.end(), [](const GLine &l) { return l.z > 9. && l.z < 11. && l.type == "Internal bridge infill"; }));
+    CHECK(length(lines, 10., true, -1) + length(lines, 10., false, -1) > 1.4 * (length(stock, 10., true, -1) + length(stock, 10., false, -1)));
+    // Nothing changes far below.
+    CHECK(length(lines, 3., true, -1) == Catch::Approx(length(stock, 3., true, -1)).epsilon(0.01));
+}
+
+TEST_CASE("Gradual infill: the steps start with a bridge in a thin wall too", "[GradualInfill]") {
+    // Narrower than the gaps of the lower steps.
+    const std::vector<GLine> lines = slice_lines({ { "fill_pattern", "alignedrectilinear" }, { "fill_density", "3%" }, { "gradual_infill", "1" } }, nullptr, make_cube(40., 9., 20.));
+    for (int step = 0; step < 3; ++ step) {
+        const double start = 19.2 - 0.8 - step;
+        INFO("step " << step);
+        CHECK(length(lines, start, true, -1, "Internal bridge infill") > 0.9 * length(lines, start, true, -1));
+        for (int i = 1; i < 5; ++ i)
+            CHECK(length(lines, start + 0.2 * i, true, -1, "Internal bridge infill") < 0.1 * length(lines, start + 0.2 * i, true, -1));
+    }
 }
 
 TEST_CASE("Gradual infill: with combined infill layers and other patterns", "[GradualInfill]") {

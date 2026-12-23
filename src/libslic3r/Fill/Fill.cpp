@@ -226,8 +226,14 @@ static void add_gradual_infill_steps(const Layer &layer, std::vector<SurfaceFill
                     }
                     const double line_distance = fill.params.spacing * 100. / step.params.density;
                     // A step below a slope grows a little with every layer, these lines go on from the layer below.
-                    step.bridge_area = offset_ex(opening_ex(diff_ex(intersection(expolygons, lower_sparse), lower_step), scaled<float>(line_distance)),
-                        scaled<float>(fill.params.spacing));
+                    // First without slivers, a wide opening may turn them into large areas.
+                    step.bridge_area = opening_ex(opening_ex(diff_ex(intersection(expolygons, lower_sparse), lower_step), scaled<float>(0.5 * fill.params.spacing)),
+                        scaled<float>(line_distance));
+                    // Areas narrower than that (a thin wall) that are not in the layer below at all.
+                    for (const ExPolygon &expolygon : expolygons)
+                        if (intersection(ExPolygons{ expolygon }, lower_step).empty())
+                            append(step.bridge_area, intersection_ex(ExPolygons{ expolygon }, lower_sparse));
+                    step.bridge_area = offset_ex(step.bridge_area, scaled<float>(fill.params.spacing));
                 }
                 step.expolygons = std::move(expolygons);
                 step_fills.emplace_back(std::move(step));

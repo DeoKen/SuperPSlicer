@@ -2589,8 +2589,9 @@ Concentric is the worst (50 mm), its lines partly run along those of the lowest 
   None with Lightning, 0 % and 100 %.
 
 **How it works.** `Fill/GradualInfill.cpp`. The tops are the areas where the slicer makes internal bridges: solid infill on sparse
-infill (`PrintObject::bridge_over_infill()`), thus also small tops partway up, but not steep walls, whose narrow solid strips are
-carried by the wall. `prepare_gradual_infill()` finds for every layer the tops up to steps x height above it. The area of a step is
+infill (`PrintObject::bridge_over_infill()`), thus also small tops partway up, plus the areas where the solid infill grows out by more
+than a line per layer (`add_growing_tops()`: floors of rounded pockets, gentle slopes). Not steep walls, whose narrow solid strips are
+carried by the wall, and not overhangs smaller than 9 x spacing squared (about 1.2 mm2). `prepare_gradual_infill()` finds for every layer the tops up to steps x height above it. The area of a step is
 the area below these tops plus a margin that grows with each lower step, so that the lines end on lines of the step below. It stays
 within its island, tops up to half a step below a neighbor (engraved text, gentle slopes) share its steps, and strips of sparse infill too narrow for its pattern are added to the step. `group_fills()` (`Fill/Fill.cpp`)
 adds these areas as aligned rectilinear infill and cuts the lines of the sparse infill there. The internal bridges above are

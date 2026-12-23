@@ -102,7 +102,9 @@ std::vector<GradualInfillArea> gradual_infill_areas(
                 area = union_ex(area, done);
             // Leave no strips of sparse infill narrower than its gap between the step and the walls.
             if (const ExPolygons rest = diff_ex(ExPolygons{ island }, area); ! rest.empty()) {
-                const ExPolygons strips = diff_ex(rest, opening_ex(rest, scaled<float>(0.5 * base_gap)));
+                // The slivers first, a wide opening may turn them into large areas.
+                const ExPolygons wide   = opening_ex(opening_ex(rest, scaled<float>(0.5 * spacing)), scaled<float>(0.5 * base_gap));
+                const ExPolygons strips = diff_ex(rest, wide);
                 if (const ExPolygons near_strips = intersection_ex(strips, offset_ex(area, scaled<float>(base_gap))); ! near_strips.empty())
                     area = intersection_ex(closing_ex(union_ex(area, near_strips), scaled<float>(0.05)), ExPolygons{ island });
             }
@@ -142,6 +144,47 @@ void align_gradual_infill_tops(std::vector<GradualInfillTop> &tops, double max_s
     }
 }
 
+// Solid infill that grows out over the sparse infill by more than a line per layer (rounded pockets, gently sloping tops).
+// bridge_over_infill() makes no bridges there, as the solid infill of the layer below carries most of it.
+// Not right next to and a little above one of the other tops, whose first step reaches there.
+static void add_growing_tops(const LayerPtrs &layers, std::vector<GradualInfillTop> &tops, double max_shift, double max_distance)
+{
+    std::vector<Polygons> growing(layers.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(1, layers.size()), [&layers, &tops, &growing, max_shift, max_distance](const tbb::blocked_range<size_t> &range) {
+        for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
+            Polygons solid, sparse;
+            for (const LayerRegion *layerm : layers[layer_id]->regions())
+                if (! gradual_infill_densities(layerm->region().config()).empty())
+                    for (const Surface &surface : layerm->fill_surfaces())
+                        if (surface.surface_type == stInternalSolid || surface.surface_type == stTop)
+                            polygons_append(solid, to_polygons(surface.expolygon));
+            if (solid.empty())
+                continue;
+            for (const LayerRegion *layerm : layers[layer_id - 1]->regions())
+                polygons_append(sparse, to_polygons(layerm->fill_surfaces().filter_by_types({ stInternal, stInternalVoid })));
+            const float line = float(layers[layer_id]->regions().front()->flow(frSolidInfill).scaled_spacing());
+            // Without the line next to the walls and to the solid infill below, without slivers and tiny overhangs (the same limit as
+            // in bridge_over_infill()).
+            ExPolygons overhangs = opening_ex(intersection_ex(solid, shrink(union_safety_offset(sparse), line)), 0.25f * line);
+            if (overhangs.empty())
+                continue;
+            const double bottom_z = layers[layer_id]->bottom_z();
+            Polygons     covered;
+            for (const GradualInfillTop &top : tops)
+                if (top.bottom_z > bottom_z - max_shift - EPSILON && top.bottom_z < bottom_z + EPSILON)
+                    polygons_append(covered, top.polygons);
+            if (! covered.empty())
+                overhangs = opening_ex(diff_ex(overhangs, expand(union_(covered), scaled<float>(0.5 * max_distance))), 0.25f * line);
+            for (const ExPolygon &unsupported : overhangs)
+                if (unsupported.area() > 9. * line * line)
+                    polygons_append(growing[layer_id], intersection(expand(to_polygons(unsupported), line), solid));
+        }
+    });
+    for (size_t layer_id = 1; layer_id < layers.size(); ++ layer_id)
+        if (! growing[layer_id].empty())
+            tops.push_back({ layers[layer_id]->bottom_z(), std::move(growing[layer_id]) });
+}
+
 void PrintObject::prepare_gradual_infill(std::vector<GradualInfillTop> tops)
 {
     bool   enabled   = false;
@@ -155,8 +198,10 @@ void PrintObject::prepare_gradual_infill(std::vector<GradualInfillTop> tops)
             max_distance = std::max(max_distance, 2. * region.flow(*this, frInfill, m_config.layer_height, false).spacing() * 100. / densities.front());
         }
     }
-    if (enabled)
+    if (enabled) {
+        add_growing_tops(m_layers, tops, max_shift, max_distance);
         align_gradual_infill_tops(tops, max_shift, max_distance);
+    }
     tbb::parallel_for(tbb::blocked_range<size_t>(0, m_layers.size()), [this, &tops, enabled](const tbb::blocked_range<size_t> &range) {
         for (size_t layer_id = range.begin(); layer_id < range.end(); ++ layer_id) {
             m_print->throw_if_canceled();
