@@ -467,6 +467,7 @@ private:
     void bridge_over_infill();
     // Steps of denser sparse infill below the tops (gradual_infill), see Fill/GradualInfill.cpp.
     void prepare_gradual_infill(std::vector<GradualInfillTop> tops);
+    void prepare_arches_infill();
     void clip_fill_surfaces();
     void discover_horizontal_shells();
     void combine_infill();

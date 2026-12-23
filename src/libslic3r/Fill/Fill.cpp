@@ -33,6 +33,7 @@
 #include "FillTiled.hpp"
 #include "FillLightning.hpp"
 #include "FillEnsuring.hpp"
+#include "FillArches.hpp"
 #include "GradualInfill.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/BoundingBox.hpp"
@@ -173,7 +174,7 @@ static inline bool fill_type_monotonic(InfillPattern pattern)
 
 // Infill angle in radians, as in OrcaSlicer: fill_angle for the sparse infill, solid_infill_direction (-1 = fill_angle)
 // for everything else, plus the rotation of the object on the bed with align_infill_direction_to_model.
-static double region_fill_angle(const PrintRegionConfig &config, const PrintObject &object, bool solid)
+double region_fill_angle(const PrintRegionConfig &config, const PrintObject &object, bool solid)
 {
     const double degrees = solid && config.solid_infill_direction.value >= 0. ? config.solid_infill_direction.value : config.fill_angle.value;
     double       angle   = Geometry::deg2rad(degrees);
@@ -247,6 +248,15 @@ static void add_gradual_infill_steps(const Layer &layer, std::vector<SurfaceFill
         }
     }
     append(surface_fills, std::move(step_fills));
+}
+
+// Of all regions, fills of regions with the same parameters are printed as one.
+static Polylines arches_infill_lines(const Layer &layer)
+{
+    Polylines out;
+    for (const LayerRegion *layerm : layer.regions())
+        append(out, layerm->arches_infill());
+    return out;
 }
 
 // Cut the lines of the sparse infill at the steps of the gradual infill, without leaving bits of lines.
@@ -632,6 +642,8 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
 
         if (surface_fill.params.pattern == ipLightning)
             dynamic_cast<FillLightning::Filler*>(f.get())->generator = lightning_generator;
+        if (surface_fill.params.pattern == ipArches)
+            dynamic_cast<FillArches*>(f.get())->lines = arches_infill_lines(*this);
 
         if (surface_fill.params.pattern == ipEnsuring) {
             auto *fill_ensuring = dynamic_cast<FillEnsuring *>(f.get());
@@ -861,6 +873,7 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
         case ipVoronoi:
         case ipFishScales:
         case ipFermatSpiral:
+        case ipArches:
         case ipZigZag: break;
         }
 
@@ -877,6 +890,8 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
 
         if (surface_fill.params.pattern == ipLightning)
             dynamic_cast<FillLightning::Filler *>(f.get())->generator = lightning_generator;
+        if (surface_fill.params.pattern == ipArches)
+            dynamic_cast<FillArches*>(f.get())->lines = arches_infill_lines(*this);
 
         // calculate flow spacing for infill pattern generation
         double link_max_length = 0.;

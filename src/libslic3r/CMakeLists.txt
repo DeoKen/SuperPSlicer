@@ -134,6 +134,8 @@ set(SLIC3R_SOURCES
     Fill/FillFermatSpiral.hpp
     Fill/FillTiled.cpp
     Fill/FillTiled.hpp
+    Fill/FillArches.cpp
+    Fill/FillArches.hpp
     Fill/GradualInfill.cpp
     Fill/GradualInfill.hpp
     Flow.cpp

@@ -25,6 +25,7 @@ static double pattern_gap_factor(InfillPattern pattern)
     case ipMonotonicLines:
     case ipLine:
     case ipZigZag:
+    case ipArches:
         return 1.;
     case ipTriangles:
     case ipStars:

@@ -154,7 +154,8 @@ static const t_config_enum_values s_keys_map_InfillPattern {
     { "sunburst",           ipSunburst },
     { "voronoi",            ipVoronoi },
     { "fishscales",         ipFishScales },
-    { "fermatspiral",       ipFermatSpiral }
+    { "fermatspiral",       ipFermatSpiral },
+    { "arches",             ipArches }
 };
 CONFIG_OPTION_ENUM_DEFINE_STATIC_MAPS(InfillPattern)
 
@@ -2160,7 +2161,9 @@ void PrintConfigDef::init_fff_params()
     def = this->add("fill_pattern", coEnum);
     def->label = L("Fill pattern");
     def->category = L("Infill");
-    def->tooltip = L("Fill pattern for general low-density infill.");
+    def->tooltip = L("Fill pattern for general low-density infill.\n"
+                     "Arches: infill only below the tops, for parts that don't need its strength. Straight, evenly spaced lines carry each top, "
+                     "further down they draw back to the walls as arches until nothing is left. Best at 3 to 5% with \"Gradual infill under tops\".");
     def->set_enum<InfillPattern>({
         { "rectilinear",        L("Rectilinear") },
         { "alignedrectilinear", L("Aligned Rectilinear") },
@@ -2179,7 +2182,8 @@ void PrintConfigDef::init_fff_params()
         { "adaptivecubic",      L("Adaptive Cubic")},
         { "supportcubic",       L("Support Cubic")},
         { "lightning",          L("Lightning")},
-        { "zigzag",             L("Zig Zag")}
+        { "zigzag",             L("Zig Zag")},
+        { "arches",             L("Arches")}
     });
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipStars));
 

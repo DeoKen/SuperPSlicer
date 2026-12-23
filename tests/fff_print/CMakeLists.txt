@@ -25,6 +25,7 @@ add_executable(${_TEST_NAME}_tests
 	test_aux_fan.cpp
 	test_infill_direction.cpp
 	test_tiled_infill.cpp
+	test_arches_infill.cpp
 	test_gradual_infill.cpp
 	test_feature_gcode.cpp
 	test_small_perimeter.cpp

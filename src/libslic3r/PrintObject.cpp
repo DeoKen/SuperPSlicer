@@ -447,6 +447,8 @@ void PrintObject::infill()
     if (this->set_started(posInfill)) {
         // TRN Status for the Print calculation 
         m_print->set_status(45, _u8L("Making infill"));
+        // Again, the bridges over the infill are final now.
+        this->prepare_arches_infill();
         const auto& adaptive_fill_octree = this->m_adaptive_fill_octrees.first;
         const auto& support_fill_octree = this->m_adaptive_fill_octrees.second;
 
@@ -1948,6 +1950,8 @@ void PrintObject::bridge_over_infill()
             for (const CandidateSurface &c : candidates)
                 tops.push_back({ this->get_layer(int(layer_idx))->bottom_z(), c.new_polys });
         this->prepare_gradual_infill(std::move(tops));
+        // For the anchors of the bridges.
+        this->prepare_arches_infill();
     }
 
     // LIGHTNING INFILL SECTION - If lightning infill is used somewhere, we check the areas that are going to be bridges, and those that rely on the 

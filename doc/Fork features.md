@@ -69,6 +69,7 @@ Contents:
 50. [Progress 0 % at the top of the file](#50-progress-0--at-the-top-of-the-file)
 51. [Copy settings to several profiles](#51-copy-settings-to-several-profiles)
 52. [Gradual infill under tops](#52-gradual-infill-under-tops)
+53. [Arches infill](#53-arches-infill)
 25. [Testing](#testing)
 
 ---
@@ -2565,7 +2566,7 @@ top surface. For parts where the infill only has to hold up the top and strength
 Going up to a top, each step has parallel lines, turned by 90 degrees and closer together than the step below. A step thus only
 bridges the gaps of the step below, down to about 3 mm under the solid layers. Below the steps: the normal fill pattern and density.
 
-**Which fill pattern.** All except Lightning. Best: aligned rectilinear 3 to 5 %, its evenly spaced lines give the lowest step the
+**Which fill pattern.** All except Lightning, also with Arches (section 53). Best: aligned rectilinear 3 to 5 %, its evenly spaced lines give the lowest step the
 shortest bridges for the least filament (up to 11.5 mm at 3 %, 6.7 mm at 5 %; grid 5 %: 14 mm, cubic and gyroid 5 %: 21 mm).
 Concentric is the worst (50 mm), its lines partly run along those of the lowest step.
 
@@ -2600,6 +2601,32 @@ anchored to the lines of the steps and cross them.
 **How to test.** `fff_print_tests "[GradualInfill]"`: densities, areas (islands, two tops), a stepped block (direction, bridges and
 density per step, normal infill elsewhere), other patterns, combined layers, off = same G-code. In the viewer: go down from a
 top, layer by layer; the steps start in the color of the internal bridges.
+
+---
+
+## 53. Arches infill
+
+**What it does.** Sparse infill pattern "Arches" (`fill_pattern = arches`): infill only below the tops, for parts where it just has to
+hold up the top surface. A regular alternative to Lightning: straight, evenly spaced lines at `fill_angle`, always at the same place.
+Going down from a top, each line opens in the middle between its two walls and both halves draw back to their wall at 45 degrees, like an
+arch seen from the side. Below that there is no infill. A top that doesn't touch a wall gets lines that lean to the closer wall.
+
+**Settings.** Print Settings > Infill > Pattern "Arches". The density is that of the lines below the top.
+
+- Best at 3 to 5 % with "Gradual infill under tops" (section 52): the arches then carry the lowest step.
+- Alone, at about 13 %: the arches carry the top directly.
+- An arch is half as high as its span along the line. With less room the lines go down to the solid layers below.
+- The walls get no support from inside where there is no infill.
+
+**How it works.** `Fill/FillArches.cpp`. `PrintObject::prepare_arches_infill()` collects for every layer the area of the infill and what lies on
+it other than infill (solid layers, the lowest step of the gradual infill; not the line next to the walls and nothing below 9 x spacing
+squared). `arches_infill()` goes through the layers from the top down, separately for every line: a loaded piece is split in the middle
+of its line, each half moves to its wall by one layer height per layer and ends at walls, solid infill and gradual steps. When the other wall
+gets less than half as far away, a piece turns around. Pieces shorter than 4 x spacing are not printed. It runs twice: before the bridges
+over the infill are made (they are anchored to the lines) and with the final areas before the infill is made.
+
+**How to test.** `fff_print_tests "[ArchesInfill]"`: lengths, every line carried by the layer below, leaning lines, walls that change with the
+height, turned lines, a sliced block with gradual and combined infill. In the viewer: go down from a top.
 
 ---
 

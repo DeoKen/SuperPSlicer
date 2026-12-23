@@ -34,6 +34,7 @@
 #include "FillRectilinear.hpp"
 #include "FillTiled.hpp"
 #include "FillFermatSpiral.hpp"
+#include "FillArches.hpp"
 #include "FillAdaptive.hpp"
 #include "FillLightning.hpp"
 #include "FillEnsuring.hpp"
@@ -77,6 +78,7 @@ Fill* Fill::new_from_type(const InfillPattern type)
     case ipVoronoi:
     case ipFishScales:          return new FillTiled(type);
     case ipFermatSpiral:        return new FillFermatSpiral();
+    case ipArches:              return new FillArches();
     default: throw Slic3r::InvalidArgument("unknown type");
     }
 }

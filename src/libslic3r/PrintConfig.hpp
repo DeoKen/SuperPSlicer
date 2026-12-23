@@ -111,6 +111,8 @@ enum InfillPattern : int {
     ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi, ipFishScales,
     // Fork: see FillFermatSpiral.
     ipFermatSpiral,
+    // Fork: sparse infill, see FillArches.
+    ipArches,
     ipCount,
 };
 
