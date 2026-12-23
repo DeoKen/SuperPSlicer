@@ -117,8 +117,20 @@ void GLGizmoSeam::update_hover(const Vec2d &mouse_position)
     const WallLines &lines = wall_lines(m_hover.mesh_idx);
     // A corner within 12 pixels of the cursor.
     m_snap_distance = std::clamp(12. / camera.get_zoom(), 0.05, 5.);
+    // A rounded or chamfered corner or the end of a thin wall: its middle, once zoomed in the corners of its chamfers,
+    // or along it through the cursor.
+    std::optional<WallLines::Rounding> rounding = lines.rounding(m_hover.facet, m_hover.point, m_snap_distance, m_corner_angle);
     const WallLines::Line straight = clip_line_height(lines.straight_line(m_hover.facet, m_hover.point), m_hover.point.z(), m_max_height);
-    m_hover.line = clip_line_height(lines.corner_line(m_hover.facet, m_hover.point, m_snap_distance, m_corner_angle), m_hover.point.z(), m_max_height);
+    const bool small_rounding = rounding && rounding->width <= 2. * m_snap_distance;
+    if (! small_rounding)
+        m_hover.line = lines.corner_line(m_hover.facet, m_hover.point, m_snap_distance, m_corner_angle);
+    if (m_hover.line.empty() && rounding) {
+        if (small_rounding || rounding->distance <= m_snap_distance)
+            m_hover.line = rounding->middle;
+        else if (rounding->hit)
+            m_hover.line = rounding->through;
+    }
+    m_hover.line = clip_line_height(m_hover.line, m_hover.point.z(), m_max_height);
     if (m_hover.line.empty())
         m_hover.line = straight;
 
@@ -131,13 +143,17 @@ void GLGizmoSeam::update_hover(const Vec2d &mouse_position)
         for (int f : m_wall.facets)
             m_in_wall[f] = 1;
     }
-    m_hover.whole_wall = ! m_wall.facets.empty() && ! m_wall.closed;
-    if (! m_hover.whole_wall)
-        m_hover.flat_side = lines.flat_side(m_hover.facet, m_block_width);
+    const bool on_rounding = rounding && rounding->hit;
+    m_hover.whole_wall = ! on_rounding && ! m_wall.facets.empty() && ! m_wall.closed;
+    if (on_rounding)
+        m_hover.side = std::move(rounding->facets);
+    else if (! m_hover.whole_wall)
+        m_hover.side = lines.flat_side(m_hover.facet, m_hover.point, m_block_width);
     if (hovered_facets().empty() && ! straight.empty())
         m_hover.strip = lines.strip(m_hover.facet, m_hover.point, m_block_width, straight.front().point.z(), straight.back().point.z());
 
-    if (! m_hover.whole_wall || ! same_wall || ! m_hover_area_model.is_initialized()) {
+    if (! m_hover.whole_wall || ! same_wall || ! m_area_is_wall || ! m_hover_area_model.is_initialized()) {
+        m_area_is_wall = m_hover.whole_wall;
         m_hover_area_model.reset();
         const indexed_triangle_set area = hovered_facets().empty() ? lines.strip_mesh(m_hover.strip) : lines.facets_mesh(hovered_facets());
         if (! area.indices.empty())
@@ -314,9 +330,10 @@ bool GLGizmoSeam::on_init()
     m_desc["tool_type"]        = _u8L("Tool type") + ": ";
     m_desc["line"]             = _u8L("Line");
     m_desc["brush"]            = _u8L("Brush");
-    m_desc["line_tooltip"]     = _u8L("Paints the highlighted line up the wall: the corner near the cursor, or else straight up and down "
-                                      "through the cursor. A right click blocks the tinted area: the wall between two corners (its flat side "
-                                      "when they are rounded), or a band on a round part. Shift + left click removes the painted line or area under the cursor.");
+    m_desc["line_tooltip"]     = _u8L("Paints the highlighted line up the wall: the corner near the cursor (the middle of a rounded or chamfered "
+                                      "one, or of the end of a thin wall), or else straight up and down through the cursor. "
+                                      "A right click blocks the tinted area: the rounded corner or end, the wall or flat side between "
+                                      "two corners, or a band on a round part. Shift + left click removes the painted line or area under the cursor.");
     m_desc["corner_angle"]     = _u8L("Corner angle") + ": ";
     m_desc["corner_angle_tooltip"] = _u8L("The outline has a corner where it turns by more than this.");
     m_desc["max_height"]       = _u8L("Max height") + ": ";

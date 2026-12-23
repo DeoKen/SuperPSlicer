@@ -50,8 +50,8 @@ private:
     void render_hover();
     void block_hovered();
     bool remove_hovered();
-    // The facets of the wall or flat side under the cursor, empty for a band.
-    const std::vector<int>& hovered_facets() const { return m_hover.whole_wall ? m_wall.facets : m_hover.flat_side; }
+    // The facets of the wall, rounded corner or flat side under the cursor, empty for a band.
+    const std::vector<int>& hovered_facets() const { return m_hover.whole_wall ? m_wall.facets : m_hover.side; }
     // The mesh of a model part prepared for finding its lines, made when needed.
     const WallLines& wall_lines(int mesh_idx);
 
@@ -71,14 +71,16 @@ private:
         int              facet{ -1 };
         Vec3d            point{ Vec3d::Zero() };
         WallLines::Line  line;
-        // What a right click blocks: the wall m_wall, else the flat side, else the band.
+        // What a right click blocks: the wall m_wall, else the rounded corner or flat side, else the band.
         bool             whole_wall{ false };
-        std::vector<int> flat_side;
+        std::vector<int> side;
         WallLines::Strip strip;
     };
     Hover             m_hover;
     GLModel           m_hover_line_model;
     GLModel           m_hover_area_model;
+    // It shows m_wall.
+    bool              m_area_is_wall{ false };
     // How far from the cursor a corner is taken (mm).
     double            m_snap_distance{ 1. };
     // The wall under the cursor, kept while the cursor stays on it.

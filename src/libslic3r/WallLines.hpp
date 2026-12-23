@@ -46,20 +46,39 @@ public:
         double           z_max;
     };
 
+    // A corner that is rounded or chamfered, or the whole end of a thin wall: what lies between two straight sides of the
+    // outline, followed up and down from layer to layer.
+    struct Rounding
+    {
+        // Along its middle (where half of the turn is done), and through the point it was asked for, at the same distance
+        // from the middle all the way.
+        Line             middle;
+        Line             through;
+        // Of the middle from the point.
+        double           distance;
+        // Along the outline at the height of the point.
+        double           width;
+        std::vector<int> facets;
+        // The facet it was asked for is one of its facets.
+        bool             hit;
+    };
+
     // trafo: from the mesh to the world coordinates.
     WallLines(const indexed_triangle_set &its, const Transform3d &trafo);
 
     // The corner nearest to a point of a facet, reached over the surface within max_distance, followed to its ends.
     // Empty if there is none.
     Line corner_line(int facet, const Vec3d &point, double max_distance, double corner_angle) const;
+    // The rounding a point of a facet is on, or else the nearest one within max_distance.
+    std::optional<Rounding> rounding(int facet, const Vec3d &point, double max_distance, double corner_angle) const;
     // The line straight up and down the wall through a point of a facet, to where the wall ends (a ledge, the top).
     // Empty on a flat facet.
     Line straight_line(int facet, const Vec3d &point) const;
     // The wall around a facet. No facets if the facet is flat.
     Wall wall(int facet, double corner_angle) const;
     // The flat side around a facet, up to where the outline starts turning, for a closed wall (a box with rounded corners).
-    // No facets if it is narrower than min_width.
-    std::vector<int> flat_side(int facet, double min_width) const;
+    // No facets if it is narrower than min_width at the height of the point.
+    std::vector<int> flat_side(int facet, const Vec3d &point, double min_width) const;
     // The band of the wall around a point of a facet. No facets if the facet is flat.
     Strip strip(int facet, const Vec3d &point, double width, double z_min, double z_max) const;
 
@@ -80,6 +99,23 @@ private:
         float turn;
     };
 
+    // A rounding cut by one layer: the points along the outline and the facet from each one to the next.
+    struct RoundingCut
+    {
+        std::vector<Vec2f> points;
+        std::vector<int>   facets;
+        // Length along the outline to the middle, and all of it.
+        float              middle;
+        float              width;
+        // The direction the middle faces and the turn from side to side (degrees, negative = a hollow corner).
+        Vec2f              direction;
+        float              turn;
+        Vec3d              at(double length, double z, int &facet) const;
+    };
+    void   find_roundings();
+    void   find_roundings(const std::vector<Vec2f> &points, const std::vector<int> &facets, std::vector<RoundingCut> &out) const;
+    double layer_z(size_t layer) const { return m_z_min + (double(layer) + 0.5) * m_layer_step; }
+
     Vec3d  vertex(int facet, int i) const { return m_vertices[m_facets[facet][i]]; }
     bool   is_flat(int facet) const { return m_directions[facet] == Vec2f::Zero(); }
     double turn(int facet1, int facet2) const;
@@ -97,6 +133,10 @@ private:
     std::vector<Vec3i>         m_facet_edges;
     std::vector<int>           m_vertex_edges_start;
     std::vector<int>           m_vertex_edges;
+    // The roundings of every layer of a fine slicing.
+    double                                m_z_min{ 0. };
+    double                                m_layer_step{ 0.2 };
+    std::vector<std::vector<RoundingCut>> m_roundings;
 };
 
 // The part of the line of this height, centered on z and moved along to stay within the line. height 0 = all of it.

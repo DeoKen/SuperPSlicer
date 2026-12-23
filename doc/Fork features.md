@@ -2669,13 +2669,17 @@ paint-on brim (section 23), it highlights what a click paints, so the seam is on
 - **Left click: enforce the seam on the yellow line.** Near a corner of the part (12 pixels on the screen) it is the corner, from its
   bottom to its top, also slanted or bent. Anywhere else it is the line straight up and down through the cursor; it follows the slope of
   the wall and stops where the wall ends (a ledge, the top). Zoom in to paint a line close to a corner.
+  A **rounded or chamfered corner, or the whole end of a thin wall** (an arm or rib with rounded edges) counts as one corner: the line is
+  along its middle, also where it leans or curves. Zoomed in until it is wider than 24 pixels, the corners of its chamfer can be
+  taken one by one, and beside its middle the line goes through the cursor, at the same distance from the middle all the way.
 - **Right click: block the red tinted area.** The wall between two corners; the enforced lines on it stay. When the corners are
-  rounded: the flat side up to the rounding, if it is wider than *Block width*. On a round part, or one with a single corner, a band around the cursor.
+  rounded: the flat side up to the rounding, if it is wider than *Block width*. On a rounded or chamfered corner or the end of a thin wall:
+  all of it, over its whole height. On a round part, or one with a single corner, a band around the cursor.
 - **Shift + left click: remove** the painted line under the cursor, or else the blocked area.
 
 **Settings** (in the tool's window, back to their default at every start):
 
-- *Corner angle* (30 degrees): the outline of a layer has a corner where it turns by more than this. Finely rounded corners are not corners.
+- *Corner angle* (30 degrees): the outline of a layer has a corner where it turns by more than this, a rounded one from side to side.
 - *Max height* (0 = whole line): paints only this much of the height, centered on the cursor and kept within the line. Also for the
   band, not for a wall between two corners.
 - *Block width* (5 mm): width of the band.
@@ -2688,13 +2692,16 @@ two facets of an edge, so the edge between a wall and a chamfer above it is not 
 nearest corner edge over the surface and follows it both ways while it keeps going up (down), bends less than 60 degrees and stays above half the
 corner angle. `straight_line()` cuts the surface with the vertical plane through the cursor, facet by facet, until a facet rises less than 0.1 mm per mm.
 `wall()` collects the facets up to the corners; it is `closed` when it faces every direction or when both sides of a corner belong to it, then `flat_side()` (facets
-within 2 degrees of the one under the cursor) or else `strip()` is used. Painting: a capsule of 0.2 mm radius along the line, `TriangleSelector::Band` for the band, whole facets for a wall
+within 2 degrees of the one under the cursor, as wide as *Block width* at the height of the cursor) or else `strip()` is used.
+`rounding()` finds the rounded corners: the mesh is cut every 0.2 mm when it is prepared (`find_roundings()`), and what lies between two straight
+pieces of an outline (2 mm or longer, at most 8 mm apart) is a rounding, with its middle where half of the turn is done. It is followed from layer to layer,
+to the one nearest to where it is heading that faces the same way. Painting: a capsule of 0.2 mm radius along the line, `TriangleSelector::Band` for the band, whole facets for a wall
 (`TriangleSelector::remap_facet()`). Removing selects everything connected with the same state (the stock bucket fill). The mouse and the
 drawing are in `GLGizmoSeam::gizmo_event()`, `update_hover()` and `render_hover()`.
 
 **How to test.** `fff_print_tests "[SeamWallLines]"`: lines of a cube (also scaled and mirrored), a ledge, a cone and a cylinder; painting, blocking and
-removing; the seam of a sliced cube is on the painted corner or line for every seam position; no seam on a blocked wall. Manually: seam painting,
-hover a corner, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
+removing; the seam of a sliced cube is on the painted corner or line for every seam position; no seam on a blocked wall; a thin wall with a
+rounded or chamfered end that leans back in a curve: the line, the blocked area and the sliced seam. Manually: seam painting, hover a corner, a rounded edge, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
 
 ---
 

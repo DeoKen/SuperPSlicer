@@ -4,6 +4,7 @@
 #include <cmath>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <vector>
 #include <boost/algorithm/string/predicate.hpp>
@@ -259,12 +260,148 @@ TEST_CASE("Seam lines: the flat side of a box with rounded corners", "[SeamWallL
     const int         f = facet_near(box, trafo, front);
     CHECK(lines.wall(f, 30.).closed);
     // The 24 mm wide flat side only.
-    const std::vector<int> side = lines.flat_side(f, 5.);
+    const std::vector<int> side = lines.flat_side(f, front, 5.);
     CHECK(side.size() == 2);
-    CHECK(lines.flat_side(f, 25.).empty());
+    CHECK(lines.flat_side(f, front, 25.).empty());
     // A facet of the rounding is too narrow.
     const Vec3d rounding(12. + 3. * std::cos(PI / 4.), 7. + 3. * std::sin(PI / 4.), 5.);
-    CHECK(lines.flat_side(facet_near(box, trafo, rounding), 5.).empty());
+    CHECK(lines.flat_side(facet_near(box, trafo, rounding), rounding, 5.).empty());
+    // The whole rounding, its middle is the line.
+    const std::optional<WallLines::Rounding> corner = lines.rounding(facet_near(box, trafo, rounding), rounding, 1., 30.);
+    REQUIRE(corner);
+    CHECK(corner->hit);
+    CHECK(corner->facets.size() == 2 * steps);
+    CHECK(std::abs(corner->width - 1.5 * PI) < 0.1);
+    CHECK(height(corner->middle) > 9.7);
+    for (const WallLines::LinePoint &p : corner->middle)
+        CHECK((p.point - rounding).head<2>().norm() < 0.05);
+    CHECK_FALSE(lines.rounding(f, front, 1., 30.));
+}
+
+namespace {
+
+// A wall 1.8 mm thick with round ends (0.8 mm radius) that lean back in a curve, like the arms of a bracket.
+// steps = pieces of a quarter of the end, 1 = a chamfer.
+struct Arm
+{
+    static constexpr double Height = 40., Back = 40., Thickness = 1.8, Radius = 0.8;
+    static double front(double z) { return 0.01 * z * z; }
+
+    explicit Arm(int steps)
+    {
+        std::vector<Vec2d> end;
+        for (int side : { -1, 1 })
+            for (int i = 0; i <= steps; ++ i) {
+                const double a = 0.5 * PI * (side < 0 ? double(i) / steps : 1. - double(i) / steps);
+                end.emplace_back(side * (0.5 * Thickness - Radius + Radius * std::cos(a)), Radius * (1. - std::sin(a)));
+            }
+        const int n = int(2 * end.size()), levels = 80;
+        for (int level = 0; level <= levels; ++ level) {
+            const double z = Height * level / levels;
+            for (const Vec2d &p : end)
+                its.vertices.emplace_back(float(p.x()), float(front(z) + p.y()), float(z));
+            for (const Vec2d &p : end)
+                its.vertices.emplace_back(float(- p.x()), float(Back - p.y()), float(z));
+        }
+        for (int level = 0; level < levels; ++ level)
+            for (int i = 0; i < n; ++ i) {
+                const int a = n * level + i, b = n * level + (i + 1) % n;
+                its.indices.emplace_back(a, b, b + n);
+                its.indices.emplace_back(a, b + n, a + n);
+            }
+        for (int i = 1; i + 1 < n; ++ i) {
+            its.indices.emplace_back(0, i + 1, i);
+            its.indices.emplace_back(n * levels, n * levels + i, n * levels + i + 1);
+        }
+        end_facets = 2 * levels * (2 * steps + 1);
+    }
+    indexed_triangle_set its;
+    // Of the front end.
+    size_t               end_facets;
+};
+
+} // namespace
+
+TEST_CASE("Seam lines: the rounded end of a thin leaning wall", "[SeamWallLines]")
+{
+    const int steps = GENERATE(1, 2, 20);
+    INFO("steps " << steps);
+    const Arm         arm(steps);
+    REQUIRE(its_num_open_edges(arm.its) == 0);
+    const Transform3d trafo = Geometry::translation_transform({ 100., 50., 0. });
+    const WallLines   lines(arm.its, trafo);
+    const double      z     = 25.;
+    // On the end, half way between its middle and the side.
+    const double      a     = PI / 4.;
+    const Vec3d       point = trafo * Vec3d(0.1 + Arm::Radius * std::cos(a), Arm::front(z) + Arm::Radius * (1. - std::sin(a)) + (steps == 1 ? 0.24 : 0.), z);
+    const int         f     = facet_near(arm.its, trafo, point);
+
+    const std::optional<WallLines::Rounding> end = lines.rounding(f, point, 1., 30.);
+    REQUIRE(end);
+    CHECK(end->hit);
+    CHECK(end->facets.size() == arm.end_facets);
+    CHECK(end->width > 2.);
+    CHECK(end->width < 3.);
+    CHECK(height(end->middle) > Arm::Height - 0.3);
+    for (const WallLines::LinePoint &p : end->middle) {
+        CHECK(std::abs(p.point.x() - 100.) < 0.03);
+        CHECK(std::abs(p.point.y() - 50. - Arm::front(p.point.z())) < 0.03);
+    }
+    // The line through the point stays that far from the middle.
+    CHECK(height(end->through) > Arm::Height - 0.3);
+    for (const WallLines::LinePoint &p : end->through)
+        CHECK(std::abs(p.point.x() - point.x()) < 0.1);
+
+    // A piece of the end is no flat side, however long it is up the slope.
+    CHECK(lines.flat_side(f, point, 5.).empty());
+    // From the side: near the end only, and not on it.
+    const Vec3d side = trafo * Vec3d(0.9, Arm::front(z) + 2., z);
+    const std::optional<WallLines::Rounding> near_end = lines.rounding(facet_near(arm.its, trafo, side), side, 2., 30.);
+    REQUIRE(near_end);
+    CHECK_FALSE(near_end->hit);
+    const Vec3d far_side = trafo * Vec3d(0.9, Arm::front(z) + 8., z);
+    CHECK_FALSE(lines.rounding(facet_near(arm.its, trafo, far_side), far_side, 2., 30.));
+}
+
+TEST_CASE("Seam lines: the seam on the rounded end of a thin leaning wall", "[SeamWallLines]")
+{
+    const std::string seam_position = GENERATE("aligned", "rear", "nearest");
+    const int         steps         = GENERATE(1, 20);
+    const bool        block         = GENERATE(false, true);
+    INFO("seam_position " << seam_position << ", steps " << steps << ", block " << block);
+
+    DynamicPrintConfig config = config_with(seam_position);
+    const Arm arm(steps);
+    Print     print;
+    Model     model;
+    init_print({ TriangleMesh(arm.its) }, print, model, config);
+    Transform3d place;
+    paint(model, [&](const WallLines &lines, TriangleSelector &selector, const Transform3d &trafo) {
+        const indexed_triangle_set &its = model.objects.front()->volumes.front()->mesh().its;
+        // The mesh in the model is moved.
+        place = trafo * Geometry::translation_transform((its.vertices.front() - arm.its.vertices.front()).cast<double>());
+        const Vec3d point = place * Vec3d(0., Arm::front(20.), 20.);
+        const std::optional<WallLines::Rounding> end = lines.rounding(facet_near(its, trafo, point), point, 1., 30.);
+        REQUIRE(end);
+        if (block) {
+            for (int f : end->facets)
+                selector.remap_facet(f, { { TriangleStateType::NONE, TriangleStateType::BLOCKER } });
+        } else
+            lines.paint_line(selector, end->middle, 0.2, TriangleStateType::ENFORCER);
+    });
+    print.apply(model, config);
+    const std::vector<Seam> seams = external_perimeter_seams(gcode(print));
+    REQUIRE(seams.size() > 100);
+    size_t off = 0;
+    for (const Seam &seam : seams) {
+        const Vec2d  at  = (place * Vec3d(0., Arm::front(seam.z - 0.1), 0.)).head<2>();
+        const double d   = (seam.point - at).norm();
+        if (block ? seam.point.y() < at.y() + 0.6 : d > 0.5)
+            ++ off;
+    }
+    INFO(off << " of " << seams.size() << " seams off");
+    // The first and last layers may be beyond the ends of the line.
+    CHECK(off <= 2);
 }
 
 TEST_CASE("Seam lines: painting and removing", "[SeamWallLines]")

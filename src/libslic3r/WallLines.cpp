@@ -7,6 +7,10 @@
 #include <map>
 #include <unordered_set>
 
+#include <tbb/blocked_range.h>
+#include <tbb/enumerable_thread_specific.h>
+#include <tbb/parallel_for.h>
+
 #include "AABBTreeIndirect.hpp"
 #include "Geometry.hpp"
 #include "TriangleMesh.hpp"
@@ -21,6 +25,16 @@ static constexpr double MinTurn = 2.;
 static constexpr double MaxFlatTurn = 2.;
 // A corner goes on in the next edge if that one is not bent more than this (degrees).
 static constexpr double MaxBend = 60.;
+// Roundings: a straight piece of the outline at least this long is a side (mm)...
+static constexpr double MinSide = 2.;
+// ... and what is between two sides is a rounding if they are at most this far apart (mm), else a round wall...
+static constexpr double MaxRounding = 8.;
+// ... not longer than this (mm): the round end of a thin wall gets long where it leans a lot...
+static constexpr double MaxRoundingLength = 40.;
+// ... and does not turn more than this (degrees): a round part with one flat side.
+static constexpr double MaxRoundingTurn = 225.;
+// Less than this is a sharp corner (mm).
+static constexpr double MinRounding = 0.05;
 
 WallLines::WallLines(const indexed_triangle_set &its, const Transform3d &trafo) : m_trafo(trafo), m_neighbors(its_face_neighbors_par(its))
 {
@@ -68,6 +82,7 @@ WallLines::WallLines(const indexed_triangle_set &its, const Transform3d &trafo) 
         m_vertex_edges[next[m_edges[e].v0] ++] = e;
         m_vertex_edges[next[m_edges[e].v1] ++] = e;
     }
+    find_roundings();
 }
 
 double WallLines::turn(int facet1, int facet2) const
@@ -146,6 +161,362 @@ WallLines::Line WallLines::corner_line(int facet, const Vec3d &point, double max
     for (int e : edges)
         out.push_back({ m_vertices[m_edges[e].v0], m_edges[e].facet });
     out.push_back({ m_vertices[m_edges[edges.back()].v1], m_edges[edges.back()].facet });
+    return out;
+}
+
+Vec3d WallLines::RoundingCut::at(double length, double z, int &facet) const
+{
+    for (size_t i = 0; i < facets.size(); ++ i) {
+        const Vec2d  a = points[i].cast<double>(), b = points[i + 1].cast<double>();
+        const double l = (b - a).norm();
+        if (length <= l || i + 1 == facets.size()) {
+            facet = facets[i];
+            const Vec2d p = l > 0. ? Vec2d(a + (b - a) * std::clamp(length / l, 0., 1.)) : a;
+            return { p.x(), p.y(), z };
+        }
+        length -= l;
+    }
+    return Vec3d::Zero();
+}
+
+// Degrees from a to b, positive to the left.
+static double signed_turn(const Vec2f &a, const Vec2f &b)
+{
+    return Geometry::rad2deg(std::atan2(double(a.x()) * b.y() - double(a.y()) * b.x(), double(a.dot(b))));
+}
+
+void WallLines::find_roundings(const std::vector<Vec2f> &points, const std::vector<int> &facets, std::vector<RoundingCut> &out) const
+{
+    // points: closed, points[i] to points[i + 1] on facets[i], the part on its left.
+    const size_t n = facets.size();
+    if (n < 3)
+        return;
+    std::vector<double> length(n);
+    std::vector<Vec2f>  facing(n);
+    // Tiny pieces have no reliable direction, they face the way the one before does.
+    static constexpr double Tiny = 0.004;
+    for (size_t i = 0; i < n; ++ i) {
+        const Vec2f d = points[(i + 1) % n] - points[i];
+        length[i] = d.norm();
+        facing[i] = length[i] < Tiny ? Vec2f(Vec2f::Zero()) : is_flat(facets[i]) ? Vec2f(d.y() / length[i], - d.x() / length[i]) : m_directions[facets[i]];
+    }
+    // Start where the outline turns.
+    size_t start = n;
+    Vec2f  last  = Vec2f::Zero();
+    for (size_t k = 0; k < 2 * n && start == n; ++ k) {
+        const Vec2f &d = facing[k % n];
+        if (d == Vec2f::Zero())
+            continue;
+        if (last != Vec2f::Zero() && std::abs(signed_turn(last, d)) > 0.5)
+            start = k % n;
+        last = d;
+    }
+    if (start == n)
+        return;
+
+    // Straight pieces of the outline.
+    struct Piece { size_t from, to; double length; Vec2f first, last; };
+    std::vector<Piece> pieces;
+    for (size_t k = 0; k < n; ++ k) {
+        const size_t i = (start + k) % n;
+        const Vec2f &d = facing[i];
+        if (d != Vec2f::Zero() && (pieces.empty() || std::abs(signed_turn(pieces.back().last, d)) > 0.5 || std::abs(signed_turn(pieces.back().first, d)) > MaxFlatTurn))
+            pieces.push_back({ k, k, 0., d, d });
+        Piece &piece = pieces.back();
+        piece.to      = k + 1;
+        piece.length += length[i];
+        if (d != Vec2f::Zero())
+            piece.last = d;
+    }
+    std::vector<size_t> sides;
+    for (size_t i = 0; i < pieces.size(); ++ i)
+        if (pieces[i].length >= MinSide)
+            sides.push_back(i);
+
+    for (size_t s = 0; s < sides.size(); ++ s) {
+        const size_t first = sides[s], count = (sides[(s + 1) % sides.size()] + pieces.size() - first - 1) % pieces.size();
+        if (count == 0)
+            continue;
+        double width = 0.;
+        for (size_t k = 1; k <= count; ++ k)
+            width += pieces[(first + k) % pieces.size()].length;
+        auto point_at = [&points, start, n](size_t k) { return points[(start + k) % n]; };
+        if (width < MinRounding || width > MaxRoundingLength ||
+            (point_at(pieces[(first + 1) % pieces.size()].from) - point_at(pieces[(first + count) % pieces.size()].to)).norm() > MaxRounding)
+            continue;
+        // The turn done at every piece.
+        std::vector<double> turned;
+        double              sum  = 0.;
+        Vec2f               from = pieces[first].last;
+        for (size_t k = 1; k <= count + 1; ++ k) {
+            const Piece &piece = pieces[(first + k) % pieces.size()];
+            sum += signed_turn(from, piece.first);
+            turned.push_back(sum);
+            sum += signed_turn(piece.first, piece.last);
+            from = piece.last;
+        }
+        const double turn = turned.back();
+        if (std::abs(turn) < MinTurn || std::abs(turn) > MaxRoundingTurn)
+            continue;
+        // The middle of the pieces where about half of the turn is done (the flat end between two fillets), else the
+        // point between the pieces before and after.
+        double at = 0., begin = -1., end = -1., before = 0.;
+        for (size_t k = 1; k <= count; ++ k) {
+            const double part = turned[k - 1] / turn, l = pieces[(first + k) % pieces.size()].length;
+            if (part < 0.4)
+                before = at + l;
+            else if (part <= 0.6) {
+                if (begin < 0.)
+                    begin = at;
+                end = at + l;
+            }
+            at += l;
+        }
+        RoundingCut cut;
+        cut.middle = float(begin < 0. ? before : 0.5 * (begin + end));
+        cut.width  = float(width);
+        cut.turn   = float(turn);
+        const double half = Geometry::deg2rad(0.5 * turn);
+        const Vec2f &d    = pieces[first].last;
+        cut.direction = Vec2f(float(std::cos(half) * d.x() - std::sin(half) * d.y()), float(std::sin(half) * d.x() + std::cos(half) * d.y()));
+        std::vector<size_t> parts;
+        for (size_t k = 1; k <= count; ++ k)
+            for (size_t j = pieces[(first + k) % pieces.size()].from; j < pieces[(first + k) % pieces.size()].to; ++ j)
+                parts.push_back((start + j) % n);
+        // Tiny pieces of the sides, cut right at a vertex, are not of the rounding.
+        const Vec2f &side1 = pieces[first].last, &side2 = pieces[(first + count + 1) % pieces.size()].first;
+        auto of_side = [this, &length, &facets, &side1, &side2](size_t i) {
+            const Vec2f &d = m_directions[facets[i]];
+            return length[i] < Tiny && (d == Vec2f::Zero() || std::abs(signed_turn(side1, d)) < MaxFlatTurn || std::abs(signed_turn(side2, d)) < MaxFlatTurn);
+        };
+        while (parts.size() > 1 && of_side(parts.back()))
+            parts.pop_back();
+        size_t skip = 0;
+        while (skip + 1 < parts.size() && of_side(parts[skip]))
+            ++ skip;
+        for (size_t k = skip; k < parts.size(); ++ k) {
+            cut.points.push_back(points[parts[k]]);
+            cut.facets.push_back(facets[parts[k]]);
+        }
+        cut.points.push_back(points[(parts.back() + 1) % n]);
+        out.push_back(std::move(cut));
+    }
+}
+
+void WallLines::find_roundings()
+{
+    if (m_facets.empty())
+        return;
+    double z_max = - std::numeric_limits<double>::max();
+    m_z_min      = - z_max;
+    for (const Vec3i &f : m_facets)
+        for (int i = 0; i < 3; ++ i) {
+            m_z_min = std::min(m_z_min, m_vertices[f[i]].z());
+            z_max   = std::max(z_max, m_vertices[f[i]].z());
+        }
+    m_layer_step = std::max(m_layer_step, (z_max - m_z_min) / 2000.);
+    const size_t num_layers = size_t(std::max(0., std::ceil((z_max - m_z_min) / m_layer_step - 0.5)));
+    m_roundings.resize(num_layers);
+
+    // The facets cut by every layer.
+    auto layers_of = [this, num_layers](int f) {
+        const double a = vertex(f, 0).z(), b = vertex(f, 1).z(), c = vertex(f, 2).z();
+        auto layer = [this, num_layers](double z) { return size_t(std::clamp(std::floor((z - m_z_min) / m_layer_step - 0.5) , -1., double(num_layers) - 1.) + 1.); };
+        // One more on both sides against rounding errors, a facet not cut is skipped later.
+        const size_t from = layer(std::min({ a, b, c })), to = layer(std::max({ a, b, c }));
+        return std::make_pair(from > 0 ? from - 1 : 0, std::min(to + 1, num_layers));
+    };
+    std::vector<size_t> starts(num_layers + 1, 0);
+    for (int f = 0; f < int(m_facets.size()); ++ f)
+        for (auto [l, end] = layers_of(f); l < end; ++ l)
+            ++ starts[l + 1];
+    for (size_t l = 1; l < starts.size(); ++ l)
+        starts[l] += starts[l - 1];
+    std::vector<int>    cut(starts.back());
+    std::vector<size_t> next(starts);
+    for (int f = 0; f < int(m_facets.size()); ++ f)
+        for (auto [l, end] = layers_of(f); l < end; ++ l)
+            cut[next[l] ++] = f;
+
+    // The layer a facet was last used in.
+    tbb::enumerable_thread_specific<std::vector<int>> used([this]() { return std::vector<int>(m_facets.size(), -1); });
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, num_layers), [this, &starts, &cut, &used](const tbb::blocked_range<size_t> &range) {
+        std::vector<int>  &done = used.local();
+        std::vector<Vec2f> points;
+        std::vector<int>   facets;
+        for (size_t layer = range.begin(); layer < range.end(); ++ layer) {
+            const double z = layer_z(layer);
+            // The side where the outline enters a facet: from above to below, the part is on the left of the outline then.
+            auto entry = [this, z](int f) {
+                for (int i = 0; i < 3; ++ i)
+                    if (vertex(f, i).z() > z && vertex(f, (i + 1) % 3).z() <= z)
+                        return i;
+                return -1;
+            };
+            for (size_t k = starts[layer]; k < starts[layer + 1]; ++ k) {
+                const int first = cut[k];
+                if (done[first] == int(layer) || entry(first) < 0)
+                    continue;
+                points.clear();
+                facets.clear();
+                bool closed = false;
+                for (int f = first; f >= 0 && done[f] != int(layer);) {
+                    done[f] = int(layer);
+                    const int i = entry(f);
+                    if (i < 0)
+                        break;
+                    const Vec3d a = vertex(f, i), b = vertex(f, (i + 1) % 3);
+                    points.emplace_back((a + (b - a) * ((a.z() - z) / (a.z() - b.z()))).head<2>().cast<float>());
+                    facets.push_back(f);
+                    // Out over the side from below to above.
+                    int exit = -1;
+                    for (int j = 0; j < 3; ++ j)
+                        if (vertex(f, j).z() <= z && vertex(f, (j + 1) % 3).z() > z)
+                            exit = j;
+                    f      = exit < 0 ? -1 : m_neighbors[f][exit];
+                    closed = f == first;
+                }
+                // Not at the holes of a broken mesh.
+                if (closed)
+                    find_roundings(points, facets, m_roundings[layer]);
+            }
+        }
+    });
+}
+
+std::optional<WallLines::Rounding> WallLines::rounding(int facet, const Vec3d &point, double max_distance, double corner_angle) const
+{
+    if (m_roundings.empty())
+        return {};
+    const int num_layers = int(m_roundings.size());
+    const int layer      = std::clamp(int(std::floor((point.z() - m_z_min) / m_layer_step)), 0, num_layers - 1);
+
+    struct Found { int layer; const RoundingCut *cut; Vec3d middle; };
+    auto found = [this](int l, const RoundingCut &cut) { int f; return Found{ l, &cut, cut.at(cut.middle, layer_z(l), f) }; };
+    // From layer to layer: the nearest one to where it should go on, facing about the same way.
+    auto follow = [this, num_layers, &found](const Found &from, const std::optional<Vec3d> &slope_from, int up) {
+        std::vector<Found> out{ from };
+        // Per layer.
+        std::optional<Vec2d> move;
+        if (slope_from)
+            move = (from.middle - *slope_from).head<2>();
+        for (int skipped = 0, l = from.layer + up; l >= 0 && l < num_layers && skipped < 3; l += up) {
+            const Found &last     = out.back();
+            const double steps    = std::abs(l - last.layer);
+            const Vec2d  expected = last.middle.head<2>() + (move ? Vec2d(*move * steps) : Vec2d(Vec2d::Zero()));
+            double       nearest  = move ? 0.3 + 0.5 * move->norm() * steps : 1.5;
+            std::optional<Found> best;
+            for (const RoundingCut &cut : m_roundings[l]) {
+                if (last.cut->direction.dot(cut.direction) < 0.866f || last.cut->turn * cut.turn <= 0.f ||
+                    cut.width > 2.f * last.cut->width + 0.5f || last.cut->width > 2.f * cut.width + 0.5f)
+                    continue;
+                const Found  next = found(l, cut);
+                if (const double d = (next.middle.head<2>() - expected).norm(); d < nearest) {
+                    nearest = d;
+                    best    = next;
+                }
+            }
+            if (best) {
+                move    = (best->middle - last.middle).head<2>() / steps;
+                skipped = 0;
+                out.push_back(*best);
+            } else
+                ++ skipped;
+        }
+        return out;
+    };
+
+    // The ones near the point at its height: the one it is on, else the nearest.
+    std::vector<Found> best;
+    double             best_distance = 0.;
+    double             best_offset   = 0.;
+    size_t             best_at       = 0;
+    bool               best_hit      = false;
+    for (int l = std::max(0, layer - 1); l <= std::min(num_layers - 1, layer + 1); ++ l)
+        for (const RoundingCut &cut : m_roundings[l]) {
+            if (std::abs(cut.turn) <= corner_angle)
+                continue;
+            const Found start = found(l, cut);
+            // How far from its middle along the outline the point is.
+            double offset = 0., nearest = std::numeric_limits<double>::max(), at = 0.;
+            for (size_t i = 0; i < cut.facets.size(); ++ i) {
+                const Vec2d  a = cut.points[i].cast<double>(), v = cut.points[i + 1].cast<double>() - a, p = point.head<2>() - a;
+                const double l2 = v.squaredNorm(), t = l2 > 0. ? std::clamp(p.dot(v) / l2, 0., 1.) : 0.;
+                if (const double d = (p - t * v).norm(); d < nearest) {
+                    nearest = d;
+                    offset  = at + t * std::sqrt(l2) - cut.middle;
+                }
+                at += std::sqrt(l2);
+            }
+            const bool hit = std::find(cut.facets.begin(), cut.facets.end(), facet) != cut.facets.end();
+            // Farther at a flat slope, where a layer is wide.
+            if (! hit && nearest > max_distance + 2.)
+                continue;
+            std::vector<Found> up = follow(start, {}, 1);
+            std::vector<Found> all = follow(start, up.size() > 1 && up[1].layer == l + 1 ? std::make_optional(up[1].middle) : std::nullopt, -1);
+            std::reverse(all.begin(), all.end());
+            const size_t start_at = all.size() - 1;
+            all.insert(all.end(), up.begin() + 1, up.end());
+            if (all.size() < 2)
+                continue;
+            // To its middle, and to its edges for how near it is.
+            double distance = std::numeric_limits<double>::max(), to_edge = distance;
+            for (size_t i = start_at < 3 ? 0 : start_at - 3; i + 1 < all.size() && i < start_at + 3; ++ i) {
+                distance = std::min(distance, distance_to_segment(point, all[i].middle, all[i + 1].middle));
+                for (bool last : { false, true }) {
+                    auto edge = [this, last](const Found &f) {
+                        const Vec2f &e = last ? f.cut->points.back() : f.cut->points.front();
+                        return Vec3d(e.x(), e.y(), layer_z(f.layer));
+                    };
+                    to_edge = std::min(to_edge, distance_to_segment(point, edge(all[i]), edge(all[i + 1])));
+                }
+            }
+            if (! hit && std::min(distance, to_edge) > max_distance)
+                continue;
+            if (best.empty() || std::make_pair(! hit, distance) < std::make_pair(! best_hit, best_distance)) {
+                best          = std::move(all);
+                best_distance = distance;
+                best_offset   = offset;
+                best_at       = start_at;
+                best_hit      = hit;
+            }
+        }
+    if (best.empty())
+        return {};
+
+    Rounding out;
+    out.distance = best_distance;
+    out.width    = best[best_at].cut->width;
+    std::unordered_set<int> inside;
+    for (const Found &cut : best) {
+        const double z = layer_z(cut.layer);
+        int          f = -1;
+        const Vec3d  middle = cut.cut->at(cut.cut->middle, z, f);
+        out.middle.push_back({ middle, f });
+        const Vec3d  through = cut.cut->at(std::clamp(cut.cut->middle + best_offset, 0., double(cut.cut->width)), z, f);
+        out.through.push_back({ through, f });
+        inside.insert(cut.cut->facets.begin(), cut.cut->facets.end());
+    }
+    // The facets too low to be cut by a layer, between the others.
+    std::vector<int> queue(inside.begin(), inside.end());
+    for (size_t k = 0; k < queue.size(); ++ k)
+        for (int g : m_neighbors[queue[k]]) {
+            if (g < 0 || is_flat(g) || inside.count(g) > 0)
+                continue;
+            auto [z0, z1] = std::minmax({ vertex(g, 0).z(), vertex(g, 1).z(), vertex(g, 2).z() });
+            if (std::floor((z0 - m_z_min) / m_layer_step - 0.5) != std::floor((z1 - m_z_min) / m_layer_step - 0.5))
+                continue;
+            int around = 0;
+            for (int h : m_neighbors[g])
+                around += h >= 0 && inside.count(h) > 0;
+            if (around > 1) {
+                inside.insert(g);
+                queue.push_back(g);
+            }
+        }
+    std::sort(queue.begin(), queue.end());
+    out.facets = std::move(queue);
+    out.hit    = inside.count(facet) > 0;
     return out;
 }
 
@@ -261,7 +632,7 @@ WallLines::Wall WallLines::wall(int facet, double corner_angle) const
     return out;
 }
 
-std::vector<int> WallLines::flat_side(int facet, double min_width) const
+std::vector<int> WallLines::flat_side(int facet, const Vec3d &point, double min_width) const
 {
     std::vector<int> out;
     if (is_flat(facet))
@@ -273,9 +644,13 @@ std::vector<int> WallLines::flat_side(int facet, double min_width) const
     for (size_t k = 0; k < out.size(); ++ k) {
         const int f = out[k];
         for (int i = 0; i < 3; ++ i) {
-            const double x = across.dot(vertex(f, i).head<2>());
-            from = std::min(from, x);
-            to   = std::max(to, x);
+            // At the height of the point: a narrow strip up a leaning edge is not wide.
+            const Vec3d a = vertex(f, i), b = vertex(f, (i + 1) % 3);
+            if ((a.z() > point.z()) != (b.z() > point.z())) {
+                const double x = across.dot((a + (b - a) * ((point.z() - a.z()) / (b.z() - a.z()))).head<2>());
+                from = std::min(from, x);
+                to   = std::max(to, x);
+            }
             // Compared with the first facet: a round wall is not followed around.
             if (const int g = m_neighbors[f][i]; g >= 0 && ! is_flat(g) && turn(facet, g) <= MaxFlatTurn && visited.insert(g).second)
                 out.push_back(g);
