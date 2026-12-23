@@ -1628,7 +1628,8 @@ without painting every layer. Right click an object > **Add seam attractor** >
 A cylinder covering a layer wins over the spheres there. When several attractors are equally near (two cylinders on two
 islands), each loop takes the one nearest to it. The attractor overrides `seam_position` (aligned, rear, nearest,
 random) wherever it applies. **Seam painting still wins** (user's choice; SuperSlicer ignores the painting): on a loop
-with painted enforcers the seam goes to the enforced point nearest to the attractor, and blocked points are used only if
+with painted enforcers the seam goes to the enforced point nearest to the attractor (with several painted areas about
+equally near, within 1 mm: to the one it is on without the attractor, so it does not jump between them), and blocked points are used only if
 the whole loop is blocked. Staggered inner seams, scarf seams and the seam notch work as usual from the chosen point.
 
 The attractors are shown yellow (SuperSlicer's color), are not printed, and can be moved, scaled, deleted and changed
@@ -2684,7 +2685,10 @@ paint-on brim (section 23), it highlights what a click paints, so the seam is on
   band, not for a wall between two corners.
 - *Block width* (5 mm): width of the band.
 
-A line is 0.4 mm wide. Slicing is unchanged: the painting is the same as from the brush, also in the 3mf. "Clipping of view" only decides what can be clicked,
+**Two lines in one outline**: an outline has one seam, so only one of them is used, for example where two arms join a back plate. The seam stays on the
+same line there (before, it could jump between the two from layer to layer, with `seam_position` aligned or with a seam attractor).
+
+A line is 0.4 mm wide. The painting is the same as from the brush, also in the 3mf. "Clipping of view" only decides what can be clicked,
 the whole highlighted line is painted.
 
 **How it works.** `WallLines.cpp` (libslic3r) prepares the mesh of a part in world coordinates. The corner is the angle between the horizontal directions of the
@@ -2695,13 +2699,14 @@ corner angle. `straight_line()` cuts the surface with the vertical plane through
 within 2 degrees of the one under the cursor, as wide as *Block width* at the height of the cursor) or else `strip()` is used.
 `rounding()` finds the rounded corners: the mesh is cut every 0.2 mm when it is prepared (`find_roundings()`), and what lies between two straight
 pieces of an outline (2 mm or longer, at most 8 mm apart) is a rounding, with its middle where half of the turn is done. It is followed from layer to layer,
-to the one nearest to where it is heading that faces the same way. Painting: a capsule of 0.2 mm radius along the line, `TriangleSelector::Band` for the band, whole facets for a wall
+to the one nearest to where it is heading that faces the same way; `extend()` goes on to the very end of the edge, where it is nearly flat and
+some mm long within one layer. Staying on one of several painted areas: `nearest_enforced_area()` in `SeamAligned.cpp`, `own_choice` in `SeamAttractor.cpp`. Painting: a capsule of 0.2 mm radius along the line, `TriangleSelector::Band` for the band, whole facets for a wall
 (`TriangleSelector::remap_facet()`). Removing selects everything connected with the same state (the stock bucket fill). The mouse and the
 drawing are in `GLGizmoSeam::gizmo_event()`, `update_hover()` and `render_hover()`.
 
 **How to test.** `fff_print_tests "[SeamWallLines]"`: lines of a cube (also scaled and mirrored), a ledge, a cone and a cylinder; painting, blocking and
 removing; the seam of a sliced cube is on the painted corner or line for every seam position; no seam on a blocked wall; a thin wall with a
-rounded or chamfered end that leans back in a curve: the line, the blocked area and the sliced seam. Manually: seam painting, hover a corner, a rounded edge, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
+rounded or chamfered end that leans back in a curve: the line, the blocked area and the sliced seam; the seam stays on one of two painted lines, also with an attractor between them. Manually: seam painting, hover a corner, a rounded edge, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
 
 ---
 

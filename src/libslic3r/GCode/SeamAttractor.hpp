@@ -1,6 +1,7 @@
 #ifndef libslic3r_SeamAttractor_hpp_
 #define libslic3r_SeamAttractor_hpp_
 
+#include <optional>
 #include <vector>
 
 #include "libslic3r/GCode/SeamChoice.hpp"
@@ -25,7 +26,10 @@ LayerAttractors get_layer_attractors(const PrintObject &print_object);
 
 // The point of the perimeter nearest to the attractor point nearest to the perimeter. Painted enforcers win (the
 // nearest enforced point), blocked points are taken only if all are blocked.
-SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::vector<Vec2d> &attractors);
+// own_choice: the seam without attractors. With several enforced areas about equally near (1 mm), the one it is on is
+// taken: the seam does not jump between two painted lines from layer to layer.
+SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::vector<Vec2d> &attractors,
+    const std::optional<SeamChoice> &own_choice = std::nullopt);
 
 } // namespace Slic3r::Seams::Attractor
 

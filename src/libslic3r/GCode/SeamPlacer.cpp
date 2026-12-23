@@ -645,7 +645,7 @@ boost::variant<Point, Scarf::Scarf> Placer::place_seam(
     const std::vector<Vec2d> *layer_attractors{this->attractors(po, layer_index)};
     auto attract = [layer_attractors](const SeamChoice &choice, const Perimeters::Perimeter &perimeter) {
         return layer_attractors == nullptr || perimeter.is_degenerate ? choice :
-            Attractor::choose_seam_point(perimeter, *layer_attractors);
+            Attractor::choose_seam_point(perimeter, *layer_attractors, choice);
     };
 
     if (po->config().seam_position.value == spNearest) {

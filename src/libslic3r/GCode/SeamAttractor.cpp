@@ -67,7 +67,8 @@ static Vec2d project(const Vec2d &p, const Vec2d &a, const Vec2d &b)
     return a + std::clamp((p - a).dot(ab) / len, 0., 1.) * ab;
 }
 
-SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::vector<Vec2d> &attractors)
+SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::vector<Vec2d> &attractors,
+    const std::optional<SeamChoice> &own_choice)
 {
     using Perimeters::PointType;
     const std::vector<Vec2d> &positions = perimeter.positions;
@@ -75,13 +76,13 @@ SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::
         return SeamChoice{};
 
     // The point of the perimeter nearest to target among the points of the given type (the segments with both ends of
-    // that type, and single points of that type).
-    auto nearest = [&](const Vec2d &target, const PointType *type) {
+    // that type, and single points of that type), only the ones in the area if given.
+    auto nearest = [&](const Vec2d &target, const PointType *type, const std::vector<char> *area = nullptr) {
         std::optional<SeamChoice> best;
         double                    best_dist = std::numeric_limits<double>::max();
         for (size_t i = 0; i < positions.size(); ++ i) {
             const size_t next = i + 1 == positions.size() ? 0 : i + 1;
-            if (type != nullptr && perimeter.point_types[i] != *type)
+            if ((type != nullptr && perimeter.point_types[i] != *type) || (area != nullptr && ! (*area)[i]))
                 continue;
             if (type == nullptr || perimeter.point_types[next] == *type) {
                 const Vec2d  point = project(target, positions[i], positions[next]);
@@ -106,6 +107,20 @@ SeamChoice choose_seam_point(const Perimeters::Perimeter &perimeter, const std::
             best_dist = dist;
             target    = attractor;
         }
+
+    // Several enforced areas about equally near: the one of the seam without attractors.
+    if (own_choice && own_choice->previous_index < positions.size() && perimeter.point_types[own_choice->previous_index] == PointType::enforcer) {
+        const PointType   type = PointType::enforcer;
+        const size_t      size = positions.size(), own = own_choice->previous_index;
+        std::vector<char> area(size, 0);
+        for (size_t i = own; perimeter.point_types[i] == type && ! area[i]; i = (i + 1) % size)
+            area[i] = 1;
+        for (size_t i = (own + size - 1) % size; perimeter.point_types[i] == type && ! area[i]; i = (i + size - 1) % size)
+            area[i] = 1;
+        const auto [choice, dist] = nearest(target, &type, &area);
+        if (choice && std::sqrt(dist) <= std::sqrt(nearest(target, &type).second) + 1.)
+            return *choice;
+    }
 
     // Painting wins: enforced points first, blocked points last.
     for (const PointType type : { PointType::enforcer, PointType::common, PointType::blocker })

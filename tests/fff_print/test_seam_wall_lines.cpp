@@ -287,7 +287,10 @@ struct Arm
     static constexpr double Height = 40., Back = 40., Thickness = 1.8, Radius = 0.8;
     static double front(double z) { return 0.01 * z * z; }
 
-    explicit Arm(int steps)
+    // Like a quarter of a circle: nearly flat at the top, some mm per layer.
+    static double front_flat_top(double z) { return 30. * (1. - std::sqrt(std::max(0., 1. - z * z / (Height * Height)))); }
+
+    explicit Arm(int steps, double (*front)(double) = Arm::front)
     {
         std::vector<Vec2d> end;
         for (int side : { -1, 1 })
@@ -402,6 +405,78 @@ TEST_CASE("Seam lines: the seam on the rounded end of a thin leaning wall", "[Se
     INFO(off << " of " << seams.size() << " seams off");
     // The first and last layers may be beyond the ends of the line.
     CHECK(off <= 2);
+}
+
+TEST_CASE("Seam lines: two painted ends of a wall, one nearly flat at the top", "[SeamWallLines]")
+{
+    const int steps = GENERATE(1, 20);
+    INFO("steps " << steps);
+    DynamicPrintConfig config = config_with("aligned");
+    const Arm   arm(steps, Arm::front_flat_top);
+    Print       print;
+    Model       model;
+    init_print({ TriangleMesh(arm.its) }, print, model, config);
+    Transform3d place;
+    paint(model, [&](const WallLines &lines, TriangleSelector &selector, const Transform3d &trafo) {
+        const indexed_triangle_set &its = model.objects.front()->volumes.front()->mesh().its;
+        place = trafo * Geometry::translation_transform((its.vertices.front() - arm.its.vertices.front()).cast<double>());
+        for (double y : { Arm::front_flat_top(20.), Arm::Back }) {
+            const Vec3d point = place * Vec3d(0., y, 20.);
+            const std::optional<WallLines::Rounding> end = lines.rounding(facet_near(its, trafo, point), point, 1., 30.);
+            REQUIRE(end);
+            // To the end of the edge.
+            CHECK((place.inverse() * end->middle.back().point).z() > Arm::Height - 0.1);
+            lines.paint_line(selector, end->middle, 0.2, TriangleStateType::ENFORCER);
+        }
+    });
+    print.apply(model, config);
+    const std::vector<Seam> seams = external_perimeter_seams(gcode(print));
+    REQUIRE(seams.size() > 190);
+    // The seam stays on one of the two lines all the way.
+    size_t front = 0, back = 0;
+    for (const Seam &seam : seams) {
+        const double z = std::max(0., seam.z - 0.1);
+        front += (seam.point - (place * Vec3d(0., Arm::front_flat_top(z), 0.)).head<2>()).norm() < 0.7;
+        back  += (seam.point - (place * Vec3d(0., Arm::Back, 0.)).head<2>()).norm() < 0.7;
+    }
+    INFO("front " << front << ", back " << back << " of " << seams.size());
+    CHECK(std::max(front, back) >= seams.size() - 2);
+}
+
+TEST_CASE("Seam lines: two painted corners with a seam attractor in the middle between them", "[SeamWallLines]")
+{
+    const std::string seam_position = GENERATE("aligned", "rear");
+    // In X from the middle between the two corners: equally far, or clearly nearer to the right one.
+    const double      offset        = GENERATE(0., 0.02, 3.);
+    INFO("seam_position " << seam_position << ", offset " << offset);
+    DynamicPrintConfig config = config_with(seam_position);
+    Print print;
+    Model model;
+    init_print({ TestMesh::cube_20x20x20 }, print, model, config);
+    ModelObject        &object = *model.objects.front();
+    const BoundingBoxf3 bb     = object.instance_bounding_box(0);
+    paint(model, [&](const WallLines &lines, TriangleSelector &selector, const Transform3d &trafo) {
+        for (double x : { bb.min.x() + 0.5, bb.max.x() - 0.5 }) {
+            const Vec3d point(x, bb.min.y(), bb.center().z());
+            const int   f = facet_near(object.volumes.front()->mesh().its, trafo, point);
+            lines.paint_line(selector, lines.corner_line(f, point, 1., 30.), 0.2, TriangleStateType::ENFORCER);
+        }
+    });
+    // Leaning a bit from one side to the other over the height, as rounding errors would.
+    ModelVolume *attractor = object.add_volume(TriangleMesh(its_make_cylinder(2., 30.)), ModelVolumeType::SEAM_POSITION_CENTER_Z);
+    attractor->set_transformation(object.volumes.front()->get_matrix() * Geometry::translation_transform(
+        object.volumes.front()->mesh().bounding_box().center() + Vec3d(offset, 0., 0.)) * Geometry::rotation_transform(0.01 * Vec3d::UnitY()) *
+        Geometry::translation_transform(- attractor->mesh().bounding_box().center()));
+    print.apply(model, config);
+    const std::vector<Seam> seams = external_perimeter_seams(gcode(print));
+    REQUIRE(seams.size() > 90);
+    size_t left = 0, right = 0;
+    for (const Seam &seam : seams) {
+        left  += (seam.point - Vec2d(bb.min.x(), bb.min.y())).norm() < 0.8;
+        right += (seam.point - Vec2d(bb.max.x(), bb.min.y())).norm() < 0.8;
+    }
+    INFO("left " << left << ", right " << right << " of " << seams.size());
+    CHECK((offset > 1. ? right : std::max(left, right)) == seams.size());
 }
 
 TEST_CASE("Seam lines: painting and removing", "[SeamWallLines]")

@@ -384,6 +384,59 @@ void WallLines::find_roundings()
     });
 }
 
+double WallLines::extend(Line &line, const Vec2f &direction, bool up) const
+{
+    static constexpr double MaxLength = 15.;
+    // In the vertical plane through the end that faces the way the middle does, as straight_line().
+    const Vec3d end = up ? line.back().point : line.front().point;
+    const Vec2d across(- direction.y(), direction.x());
+    auto normal = [this](int f) { return Vec3d((vertex(f, 1) - vertex(f, 0)).cross(vertex(f, 2) - vertex(f, 0)).normalized()); };
+    Vec3d  at     = end;
+    int    f      = up ? line.back().facet : line.front().facet;
+    int    enter  = -1;
+    double length = 0.;
+    for (size_t guard = 0; guard < m_facets.size() && length < MaxLength; ++ guard) {
+        int   exit = -1;
+        Vec3d exit_point;
+        for (int i = 0; i < 3; ++ i) {
+            if (i == enter)
+                continue;
+            const Vec3d  a = vertex(f, i), b = vertex(f, (i + 1) % 3);
+            const double da = across.dot((a - end).head<2>()), db = across.dot((b - end).head<2>());
+            if ((da >= 0.) == (db >= 0.))
+                continue;
+            if (const Vec3d p = a + (b - a) * (da / (da - db)); exit < 0 || (p.z() > exit_point.z()) == up) {
+                exit       = i;
+                exit_point = p;
+            }
+        }
+        if (exit < 0)
+            break;
+        const Vec3d  d = exit_point - at;
+        const double l = d.norm();
+        if (l > 1e-6) {
+            if ((up ? d.z() : - d.z()) <= 0.005 * l)
+                break;
+            length += l;
+            at      = exit_point;
+            if (up) {
+                line.back().facet = f;
+                line.push_back({ at, f });
+            } else
+                line.insert(line.begin(), { at, f });
+        }
+        const int g = m_neighbors[f][exit];
+        // Not up the wall it ends at.
+        if (g < 0 || normal(f).dot(normal(g)) < 0.866)
+            break;
+        enter = shared_side(g, f);
+        if (enter < 0)
+            break;
+        f = g;
+    }
+    return length;
+}
+
 std::optional<WallLines::Rounding> WallLines::rounding(int facet, const Vec3d &point, double max_distance, double corner_angle) const
 {
     if (m_roundings.empty())
@@ -514,6 +567,31 @@ std::optional<WallLines::Rounding> WallLines::rounding(int facet, const Vec3d &p
                 queue.push_back(g);
             }
         }
+    // Beyond the last layers.
+    for (bool up : { false, true }) {
+        const Found &last   = up ? best.back() : best.front();
+        const double length = extend(out.middle, last.cut->direction, up);
+        if (length < m_layer_step)
+            continue;
+        // The facets that go on smoothly from the ones of the last layer, not the walls beside them.
+        auto normal = [this](int f) { return Vec3d((vertex(f, 1) - vertex(f, 0)).cross(vertex(f, 2) - vertex(f, 0)).normalized()); };
+        const double     z = layer_z(last.layer);
+        std::vector<int> next(last.cut->facets);
+        for (size_t k = 0; k < next.size(); ++ k)
+            for (int g : m_neighbors[next[k]]) {
+                if (g < 0 || inside.count(g) > 0)
+                    continue;
+                const Vec3d  n = normal(g), a = vertex(g, 0), b = vertex(g, 1), c = vertex(g, 2);
+                const double h = n.head<2>().norm();
+                if (h < 0.01 || std::abs(n.z()) < 0.1 || n.dot(normal(next[k])) < 0.94 ||
+                    (up ? std::max({ a.z(), b.z(), c.z() }) <= z : std::min({ a.z(), b.z(), c.z() }) >= z) ||
+                    (((a + b + c) / 3. - last.middle).head<2>()).norm() > length + 1.)
+                    continue;
+                inside.insert(g);
+                next.push_back(g);
+                queue.push_back(g);
+            }
+    }
     std::sort(queue.begin(), queue.end());
     out.facets = std::move(queue);
     out.hit    = inside.count(facet) > 0;

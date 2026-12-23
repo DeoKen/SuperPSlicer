@@ -269,6 +269,65 @@ std::vector<SeamChoice> get_shell_seam(
     return result;
 }
 
+// Fork: a perimeter with several painted (enforced) areas. The seam stays on the one it is on, the area nearest to the
+// previous seam: otherwise it jumps between two painted lines from layer to layer.
+// Returns which points are in that area, empty if there are not two of them.
+static std::vector<char> nearest_enforced_area(const Perimeters::Perimeter &perimeter, const Vec2d &previous_position) {
+    const std::vector<PointType> &types{perimeter.point_types};
+    const std::size_t size{types.size()};
+    std::size_t areas{0};
+    std::optional<std::size_t> nearest;
+    double nearest_distance{std::numeric_limits<double>::infinity()};
+    for (std::size_t i{0}; i < size; ++i) {
+        if (types[i] != PointType::enforcer) {
+            continue;
+        }
+        if (types[(i + 1) % size] != PointType::enforcer) {
+            ++areas;
+        }
+        const double distance{(perimeter.positions[i] - previous_position).squaredNorm()};
+        if (distance < nearest_distance) {
+            nearest_distance = distance;
+            nearest = i;
+        }
+    }
+    if (areas < 2) {
+        return {};
+    }
+    std::vector<char> result(size, 0);
+    for (std::size_t i{*nearest}; types[i] == PointType::enforcer && !result[i]; i = (i + 1) % size) {
+        result[i] = 1;
+    }
+    for (std::size_t i{(*nearest + size - 1) % size}; types[i] == PointType::enforcer && !result[i]; i = (i + size - 1) % size) {
+        result[i] = 1;
+    }
+    return result;
+}
+
+// The best point of an area: of the best class (as choose_seam_point()), then with the lowest cost.
+static SeamChoice choose_in_area(
+    const Perimeters::Perimeter &perimeter,
+    const std::vector<char> &area,
+    const std::function<double(std::size_t)> &cost
+) {
+    std::optional<std::size_t> best;
+    unsigned best_value{0};
+    double best_cost{0.0};
+    for (std::size_t i{0}; i < area.size(); ++i) {
+        if (!area[i]) {
+            continue;
+        }
+        const unsigned value{get_point_value(perimeter.point_types[i], perimeter.point_classifications[i])};
+        const double point_cost{cost(i)};
+        if (!best || value > best_value || (value == best_value && point_cost < best_cost)) {
+            best = i;
+            best_value = value;
+            best_cost = point_cost;
+        }
+    }
+    return {*best, *best, perimeter.positions[*best]};
+}
+
 SeamCandidate get_seam_candidate(
     const Shells::Shell<> &shell,
     const Vec2d &starting_position,
@@ -285,6 +344,12 @@ SeamCandidate get_seam_candidate(
             SeamChoice candidate{Seams::choose_seam_point(
                 perimeter, Impl::Nearest{previous_position, params.max_detour}
             )};
+            const std::vector<char> area{nearest_enforced_area(perimeter, previous_position)};
+            if (!area.empty() && !area[candidate.previous_index]) {
+                candidate = choose_in_area(perimeter, area, [&](const std::size_t i) {
+                    return (perimeter.positions[i] - previous_position).squaredNorm();
+                });
+            }
             const bool is_too_far{
                 (candidate.position - previous_position).norm() > params.max_detour};
             const LeastVisiblePoint &least_visible{least_visible_points[slice_index]};
@@ -305,7 +370,11 @@ SeamCandidate get_seam_candidate(
             const bool can_be_on_edge{
                 perimeter.angle_types[least_visible.choice.next_index] != AngleType::smooth};
             if (is_too_far || (can_be_on_edge  && is_too_visible)) {
-                candidate = least_visible.choice;
+                candidate = area.empty() || area[least_visible.choice.previous_index] ?
+                    least_visible.choice :
+                    choose_in_area(perimeter, area, [&](const std::size_t i) {
+                        return precalculated_visibility[slice_index][i];
+                    });
             }
             previous_position = candidate.position;
             return candidate;

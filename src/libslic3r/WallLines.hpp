@@ -114,6 +114,9 @@ private:
     };
     void   find_roundings();
     void   find_roundings(const std::vector<Vec2f> &points, const std::vector<int> &facets, std::vector<RoundingCut> &out) const;
+    // Go on with the line of a rounding beyond its last layer, to where the edge ends: a leaning edge that is nearly flat
+    // there is some mm long within a layer. Returns the length added.
+    double extend(Line &line, const Vec2f &direction, bool up) const;
     double layer_z(size_t layer) const { return m_z_min + (double(layer) + 0.5) * m_layer_step; }
 
     Vec3d  vertex(int facet, int i) const { return m_vertices[m_facets[facet][i]]; }
