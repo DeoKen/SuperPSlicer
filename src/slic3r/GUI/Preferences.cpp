@@ -521,8 +521,8 @@ void PreferencesDialog::build()
 		append_bool_option(m_optgroup_general, "export_project_copy",
 			L("Save a project backup at every G-code export"),
 			L("If enabled, every G-code export and every upload to a printer also saves the project (3mf) into the "
-			  "project backups folder, named as the G-code file plus the date and time. The newest backup is shown in "
-			  "Recent projects. Only the newest backups are kept (\"Project backups kept\")."),
+			  "project backups folder, named as the G-code file plus the date and time. The newest backup of each "
+			  "of the last 2 G-code names is shown in Recent projects. Only the newest backups are kept (\"Project backups kept\")."),
 			app_config->get_bool("export_project_copy"));
 
 		append_int_option(m_optgroup_general, "export_project_copy_keep",

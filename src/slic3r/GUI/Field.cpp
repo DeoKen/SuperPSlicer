@@ -29,6 +29,7 @@
 #include "MsgDialog.hpp"
 #include "BitmapComboBox.hpp"
 #include "GraphDialog.hpp"
+#include "LocalesUtils.hpp"
 
 #include "Widgets/ComboBox.hpp"
 
@@ -1544,7 +1545,11 @@ void GraphButton::BUILD()
         }
     });
 
-    window->SetToolTip(get_tooltip_text(from_u8(m_graph.serialize())));
+    // The points of the default graph as "x: y", not the text saved in the profiles.
+    std::string points;
+    for (const Vec2d &pt : m_graph.data())
+        points += (points.empty() ? "" : ", ") + float_to_string_decimal_point(pt.x()) + ": " + float_to_string_decimal_point(pt.y());
+    window->SetToolTip(get_tooltip_text(points.empty() ? _L("No points") : from_u8(points)));
 }
 
 void GraphButton::set_value(const boost::any& value, bool change_event)

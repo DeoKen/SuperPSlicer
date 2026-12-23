@@ -739,7 +739,10 @@ static Polylines connect_brim_lines(Polylines &&polylines, const Polygons &brim_
     bbox.merge(get_extents(brim_area));
 
     EdgeGrid::Grid grid(bbox.inflated(SCALED_EPSILON));
-    grid.create(brim_area, polylines, coord_t(scale_(10.)));
+    // The grid keeps pointers to the points of the lines: a copy, because the lines are joined below (stock read freed memory, so
+    // slicing twice could connect different brim lines).
+    const Polylines grid_lines = polylines;
+    grid.create(brim_area, grid_lines, coord_t(scale_(10.)));
 
     struct Visitor
     {
@@ -824,8 +827,9 @@ static void make_inner_brim(const Print                   &print,
         for (InnerBrimExPolygons &inner_brim_ex : inner_brims_ex)
             inner_brim_ex.brim_area = diff_ex(inner_brim_ex.brim_area, own_brim_pads);
     Polygons                         loops;
-    std::mutex                       loops_mutex;
-    tbb::parallel_for(tbb::blocked_range<size_t>(0, inner_brims_ex.size()), [&inner_brims_ex, &flow, &scaled_resolution, &loops, &loops_mutex](const tbb::blocked_range<size_t> &range) {
+    // Collected per brim area, so that the order of the loops doesn't depend on the threads.
+    std::vector<Polygons>            loops_by_area(inner_brims_ex.size());
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, inner_brims_ex.size()), [&inner_brims_ex, &flow, &scaled_resolution, &loops_by_area](const tbb::blocked_range<size_t> &range) {
         for (size_t brim_idx = range.begin(); brim_idx < range.end(); ++brim_idx) {
             const InnerBrimExPolygons &inner_brim_ex = inner_brims_ex[brim_idx];
             auto                       num_loops     = size_t(floor(inner_brim_ex.brim_width / flow.spacing()));
@@ -834,14 +838,13 @@ static void make_inner_brim(const Print                   &print,
                 for (ExPolygon &poly_ex : islands_ex)
                     poly_ex.douglas_peucker(scaled_resolution);
 
-                {
-                    boost::lock_guard<std::mutex> lock(loops_mutex);
-                    polygons_append(loops, to_polygons(islands_ex));
-                }
+                polygons_append(loops_by_area[brim_idx], to_polygons(islands_ex));
                 islands_ex = offset_ex(islands_ex, -float(flow.scaled_spacing()), ClipperLib::jtSquare);
             }
         }
     }); // end of parallel_for
+    for (Polygons &area_loops : loops_by_area)
+        polygons_append(loops, std::move(area_loops));
 
     loops = union_pt_chained_outside_in(loops);
     std::reverse(loops.begin(), loops.end());

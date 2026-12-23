@@ -27,7 +27,7 @@
 using namespace Slic3r;
 
 // Fork (doc section 44): floating holes, bridge layers (floating_hole_bridges). Model: tests/data/screw_holes.obj, the
-// block of Stuff/overhang_test.py: counterbores M2..M8 (Y 30, 4 mm deep, flat ceiling, the hole through to the top) and a
+// block of Stuff/Scripts/Test models/overhang_test.py: counterbores M2..M8 (Y 30, 4 mm deep, flat ceiling, the hole through to the top) and a
 // row of other holes floating over a 4 mm deep cavity (Y 70): 1.6 mm round, 3 x 7 mm slot, 5 mm square turned 20 degrees,
 // 4 mm round off center in a 16 x 8 mm cavity, 6 mm hexagon in a 12 mm hexagon cavity.
 

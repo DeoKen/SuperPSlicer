@@ -1931,7 +1931,7 @@ void TabPrint::build()
         append_labelled_line(optgroup, L("Support speed"),       { { "support_material_speed", L("Default") }, { "support_material_interface_speed", L("Interface") }, { "brim_speed", L("Brim & skirt") } });
         append_labelled_line(optgroup, L("Bridge infill speed"), { { "bridge_speed", L("External") }, { "internal_bridge_speed", L("Internal") }, { "over_bridge_speed", L("Over") } });
         // SuperSlicer: overhangs speed, range of the graphs past the overhang threshold, dynamic speed switch and graph.
-        append_labelled_line(optgroup, L("Overhangs speed"),     { { "overhangs_speed", L("Maximum") }, { "overhangs_graph_range", L("Range") }, { "enable_dynamic_overhang_speeds", L("Dynamic") } },
+        append_labelled_line(optgroup, L("Overhangs speed"),     { { "overhangs_speed", L("At 0% overlap") }, { "overhangs_graph_range", L("Range") }, { "enable_dynamic_overhang_speeds", L("Dynamic") } },
                              std::string(), 5, -1, "overhangs_dynamic_speed");
         append_labelled_line(optgroup, L("Other speed"),         { { "gap_fill_speed", L("Gap fill") }, { "ironing_speed", L("Ironing") } });
 

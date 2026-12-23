@@ -424,7 +424,8 @@ void PrintConfigDef::init_common_params()
     def->set_default_value(new ConfigOptionString(""));
 
     def = this->add("fan_speedup_time", coFloat);
-    def->label = L("Fan startup delay");
+    def->label = L("Speedup time");
+    def->full_label = L("Fan speedup time");
     def->tooltip = L("Start the fan speed increases this many seconds earlier (you can use decimals), so that the fan has "
                      "spun up when the feature that needs it starts. The time is estimated from the feed rates of the moves, "
                      "ignoring acceleration. A fan command is not moved into the previous layer, and the fan commands of "
@@ -436,7 +437,7 @@ void PrintConfigDef::init_common_params()
 
     def = this->add("fan_speedup_overhangs", coBool);
     def->label = L("Only for overhangs");
-    def->full_label = L("Fan startup delay only for overhangs");
+    def->full_label = L("Fan speedup time only for overhangs");
     def->tooltip = L("Only start the fan earlier for overhang perimeters.");
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBool(true));
@@ -446,7 +447,7 @@ void PrintConfigDef::init_common_params()
     def->full_label = L("Fan minimum time at a lower speed");
     def->tooltip = L("Don't slow the fan down when it would speed up again within this many seconds: the fan stays at the "
                      "higher speed across the short dip (for example between the overhangs at the top of a horizontal hole), "
-                     "which the fan could not follow anyway. With a fan startup delay, the dip is measured to the moment the "
+                     "which the fan could not follow anyway. With a fan speedup time, the dip is measured to the moment the "
                      "fan starts speeding up. The time is estimated from the feed rates of the moves, ignoring acceleration; "
                      "a dip across a layer change is kept. Set zero to disable.");
     def->sidetext = L("s");
@@ -796,7 +797,7 @@ void PrintConfigDef::init_fff_params()
     def->set_default_value(new ConfigOptionString(""));
 
     def = this->add("feature_gcode", coString);
-    def->label = L("After extrusion type change G-code");
+    def->label = L("Between extrusion role change G-code");
     def->tooltip = L("This custom code is inserted at every extrusion type change, before the first extrusion of the new type. "
                      "Note that you can use placeholder variables for all PrusaSlicer settings as well as [extrusion_role] "
                      "(the new type), [last_extrusion_role] (the previous one), [layer_num] and [layer_z]. The types are named as "
@@ -1042,7 +1043,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("default_fan_speed", coInts);
     def->label = L("Default fan speed");
-    def->tooltip = L("Fan speed for the features that have no fan speed of their own. Set 0 to keep the fan off by default. Short layers speed the fan up from this value to the maximum fan speed. Set -1 to disable: the fan is then controlled by \"Keep fan always on\" and the minimum fan speed.");
+    def->tooltip = L("Fan speed for the features that have no fan speed of their own. Set 0 to keep the fan off by default. Short layers speed the fan up from this value to the maximum fan speed, except for top solid infill, ironing, supports and skirt/brim. Set -1 to disable: the fan is then controlled by \"Keep fan always on\" and the minimum fan speed.");
     def->sidetext = L("%");
     def->min = -1;
     def->max = 100;
@@ -1169,8 +1170,8 @@ void PrintConfigDef::init_fff_params()
     def             = this->add("overhangs_dynamic_speed", coGraph);
     def->label      = L("Dynamic overhang speeds");
     def->category   = L("Speed");
-    def->tooltip    = L("Speed of the perimeters over an overhang, by % of overlap with the layer below: 100% is fully on the layer below "
-                        "(no overhang), 0% is sticking out by the overhangs speed threshold or more. The graph gives the speed as a % of the way "
+    def->tooltip    = L("Speed of the perimeters over an overhang, by % of overlap with the layer below: 100% is sticking out by "
+                        "the overhang threshold or less (no overhang), 0% is sticking out by the overhang threshold plus the range or more. The graph gives the speed as a % of the way "
                         "from the overhangs speed (0%) to the perimeter or external perimeter speed (100%). At 100% overlap the speed is always "
                         "the perimeter speed."
                         "\nThe speed is still limited by the maximum volumetric speed.");
@@ -1181,8 +1182,8 @@ void PrintConfigDef::init_fff_params()
     def->graph_settings->title       = L("Overhangs speed by % of overlap");
     def->graph_settings->description = L("Speed for each % of overlap with the layer below, as a % of the way from the overhangs speed (0%)\n"
                                          "to the perimeter / external perimeter speed (100%).\n"
-                                         "100% overlap: the extrusion is fully on the layer below.\n"
-                                         "0% overlap: the extrusion sticks out past the edge of the layer below by the overhangs speed threshold or more.\n"
+                                         "100% overlap: the middle of the extrusion lies past the edge of the layer below by the overhang threshold or less.\n"
+                                         "0% overlap: it lies past the edge by the overhang threshold + the range or more.\n"
                                          "At 100% overlap the speed is always the perimeter speed.");
     def->graph_settings->x_label     = L("Overlap with the layer below (%)");
     def->graph_settings->y_label     = L("Speed (%)");
@@ -1198,8 +1199,8 @@ void PrintConfigDef::init_fff_params()
 
     def          = this->add("overhangs_dynamic_fan_speed", coGraphs);
     def->label   = L("Dynamic overhang fan speeds");
-    def->tooltip = L("Fan speed of the perimeters over an overhang, by % of overlap with the layer below: 100% is fully on the layer below, "
-                     "0% is sticking out by the overhangs speed threshold or more. The fan speed is used as it is (it can be lower than the "
+    def->tooltip = L("Fan speed of the perimeters over an overhang, by % of overlap with the layer below: 100% is sticking out by the overhang threshold or less, "
+                     "0% is sticking out by the overhang threshold plus the range or more. The fan speed is used as it is (it can be lower than the "
                      "fan speed of the layer), except for the layers with the fan disabled by \"Disable fan for the first\" layers. "
                      "Extrusions that don't stick out keep the fan speed of their feature.");
     def->sidetext = L("%");
@@ -1209,8 +1210,8 @@ void PrintConfigDef::init_fff_params()
     def->graph_settings = std::make_shared<GraphSettings>();
     def->graph_settings->title       = L("Overhangs fan speed by % of overlap");
     def->graph_settings->description = L("Fan speed for each % of overlap with the layer below.\n"
-                                         "100% overlap: the extrusion is fully on the layer below.\n"
-                                         "0% overlap: the extrusion sticks out past the edge of the layer below by the overhangs speed threshold or more.");
+                                         "100% overlap: the middle of the extrusion lies past the edge of the layer below by the overhang threshold or less.\n"
+                                         "0% overlap: it lies past the edge by the overhang threshold + the range or more.");
     def->graph_settings->x_label     = L("Overlap with the layer below (%)");
     def->graph_settings->y_label     = L("Fan speed (%)");
     def->graph_settings->null_label  = L("No fan speed");
@@ -1266,7 +1267,7 @@ void PrintConfigDef::init_fff_params()
 
     def = this->add("brim_ears_detection_length", coFloat);
     def->label = L("Detection radius");
-    def->full_label = L("Brim ear detection length");
+    def->full_label = L("Brim ears detection radius");
     def->category = L("Skirt and brim");
     def->tooltip = L("The geometry is decimated before detecting the sharp angles. This parameter is the minimum length of "
                      "the deviation for the decimation. 0 to deactivate.");
@@ -2242,7 +2243,8 @@ void PrintConfigDef::init_fff_params()
                    "to maximum at layer \"full_fan_speed_layer\". "
                    "\"full_fan_speed_layer\" will be ignored if lower than \"disable_fan_first_layers\", in which case "
                    "the fan will be running at maximum allowed speed at layer \"disable_fan_first_layers\" + 1. "
-                   "The default fan speed, the bridges fan speed and the feature fan speeds whose tooltip says so are ramped the same way.");
+                   "The default fan speed, the bridges fan speed and the feature fan speeds whose tooltip says so are ramped the same way, "
+                   "except for skirt/brim and support interface.");
     def->min = 0;
     def->max = 1000;
     def->mode = comExpert;
@@ -3864,18 +3866,18 @@ void PrintConfigDef::init_fff_params()
     def->label = L("Small area flow compensation");
     def->category = L("Infill");
     def->tooltip = L("Reduce the flow of short solid infill and top solid infill lines, which tend to be over-extruded "
-                     "in small areas. Each straight segment gets the flow factor of its length from the model below. "
+                     "in small areas. Each line gets the flow factor of its whole length from the model below. "
                      "Not used on the first layer, nor on top surfaces with a pattern other than rectilinear, aligned "
-                     "rectilinear, monotonic or monotonic lines.");
+                     "rectilinear, monotonic, monotonic lines or a pattern in tiles.");
     def->mode = comExpert;
     def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("small_area_infill_flow_compensation_model", coString);
     def->label = L("Flow compensation model");
     def->category = L("Infill");
-    def->tooltip = L("Flow factor per extrusion segment length: one \"length, factor\" pair per line, length in mm, "
+    def->tooltip = L("Flow factor per line length: one \"length, factor\" pair per line, length in mm, "
                      "factor between 0 and 1. The first length must be 0, lengths and factors must increase, the last "
-                     "factor must be 1 (longer segments are not changed). Smooth curve through the points (PCHIP). "
+                     "factor must be 1 (longer lines are not changed). Smooth curve through the points (PCHIP). "
                      "Use \"Edit graph\" to see and edit the curve.");
     def->multiline = true;
     def->full_width = true;
@@ -4087,13 +4089,13 @@ void PrintConfigDef::init_fff_params()
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionBools { false });
 
-    // OrcaSlicer's adaptive pressure advance model (same name and format), filled by Calibration > Adaptive pressure advance.
+    // OrcaSlicer's adaptive pressure advance model (same name and format), filled by Calibration > Adaptive pressure advance results.
     def = this->add("adaptive_pressure_advance_model", coStrings);
     def->label = L("Adaptive pressure advance measurements");
     def->tooltip = L("Sets of pressure advance (PA) values and the volumetric flow speeds (mm³/s) and accelerations (mm/s²) they "
                      "were measured at, separated by a comma, one set per line, as in OrcaSlicer. For example\n"
                      "0.04,3.96,3000\n0.033,3.96,10000\n0.029,7.91,3000\n0.026,7.91,10000\n\n"
-                     "Calibration > Adaptive pressure advance prints the test (Ellis' chevrons at several speeds and accelerations) "
+                     "Calibration > Adaptive pressure advance calibration prints the test (Ellis' chevrons at several speeds and accelerations) "
                      "and, from the best value of each test, writes these lines.");
     def->multiline = true;
     def->full_width = true;

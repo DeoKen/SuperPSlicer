@@ -169,7 +169,10 @@ TEST_CASE("Pressure calibration with Ellis' settings", "[PressureCalibration]") 
         DYNAMIC_SECTION(generator) {
             DynamicPrintConfig config = test_config();
             // The user's overhangs cut (35 %, 2026-11-07): it cut the arms above the first layer back to the first layer's.
-            config.set_deserialize_strict({ { "perimeter_generator", generator }, { "overhangs_max_slope", "35%" } });
+            config.set_deserialize_strict({ { "perimeter_generator", generator }, { "overhangs_max_slope", "35%" },
+                                            // The dynamic overhang fan must not replace the test's fan at the ends of the arms, which lie on the frame.
+                                            { "enable_dynamic_fan_speeds", "1" } });
+            config.set_key_value("overhangs_dynamic_fan_speed", new ConfigOptionGraphs{ GraphData(0, 2, GraphData::GraphType::LINEAR, { { 0, 40 }, { 100, 40 } }) });
             std::map<size_t, double> path_lengths;
             int                      accel_commands = 0;
             const std::string        gcode          = slice_calibration(config, settings, { test });
@@ -196,7 +199,7 @@ TEST_CASE("Pressure calibration with Ellis' settings", "[PressureCalibration]") 
             std::map<std::string, size_t>        bend_types;
             std::set<long>                       bend_speeds;
             std::map<long, size_t>               bend_widths;
-            std::set<int>                        bend_fans, first_layer_fans;
+            std::set<int>                        bend_fans, first_layer_fans, upper_layer_fans;
             double                               shortest_bend_path = 1e10;
             for (const PAExtrusion &e : extrusions) {
                 // The brim prints before the frame's per region G-code.
@@ -205,6 +208,8 @@ TEST_CASE("Pressure calibration with Ellis' settings", "[PressureCalibration]") 
                 layers_of[e.value].insert(e.layer);
                 if (e.layer == 0)
                     first_layer_fans.insert(e.fan);
+                else
+                    upper_layer_fans.insert(e.fan);
                 // From the third layer only the bends print (the numbers are two first layers high).
                 if (e.layer >= 2) {
                     ++ bend_types[e.type];
@@ -261,6 +266,7 @@ TEST_CASE("Pressure calibration with Ellis' settings", "[PressureCalibration]") 
             // Fan: off on the first layer, 100 % from the second one (not the filament's 3 layers off); no acceleration command.
             CHECK(first_layer_fans == std::set<int>{ 0 });
             CHECK(bend_fans == std::set<int>{ 100 });
+            CHECK(upper_layer_fans == std::set<int>{ 100 });
             CHECK(accel_commands == 0);
         }
     }
@@ -732,7 +738,7 @@ TEST_CASE("Adaptive PA calibration test print", "[AdaptivePACalibration]") {
 }
 
 // Like for like with Ellis' pattern (Calibration > Pressure advance pattern), with Ellis' defaults on both and the printer /
-// filament of real profiles: writes both G-code files for Stuff/compare_pa.py (feature types, speeds, widths, PA, corners of
+// filament of real profiles: writes both G-code files for Stuff/Scripts/compare_pa.py (feature types, speeds, widths, PA, corners of
 // each section). Not run by ctest. Environment: PA_CMP_INI = the print, filament and printer .ini separated by '|',
 // PA_CMP_OUT = the folder of the output.
 TEST_CASE("Pressure calibration vs Ellis' pattern", "[.PACompare]") {

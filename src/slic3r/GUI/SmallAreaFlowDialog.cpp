@@ -111,7 +111,7 @@ void SmallAreaFlowChart::on_paint(wxPaintEvent &)
         dc.DrawText(label, r.x - ext.x - em / 2, p.y - ext.y / 2);
     }
     {
-        const wxString xl = _L("Segment length (mm)");
+        const wxString xl = _L("Line length (mm)");
         const wxSize   ext = dc.GetTextExtent(xl);
         dc.DrawText(xl, r.x + (r.width - ext.x) / 2, r.y + r.height + em * 2);
         const wxString yl = _L("Flow factor");
@@ -250,8 +250,8 @@ SmallAreaFlowDialog::SmallAreaFlowDialog(wxWindow *parent, const std::string &mo
     m_text->Bind(wxEVT_TEXT, [this](wxCommandEvent &) { text_changed(); });
 
     auto *help = new wxStaticText(this, wxID_ANY,
-        _L("Flow factor applied to a solid infill segment of the given length. Drag a point to move it, "
-           "double click to add one, right click to remove one. Segments longer than the last point are not changed."));
+        _L("Flow factor applied to a solid infill line of the given length. Drag a point to move it, "
+           "double click to add one, right click to remove one. Lines longer than the last point are not changed."));
     help->Wrap(70 * em);
     m_error = new wxStaticText(this, wxID_ANY, wxEmptyString);
     m_error->SetForegroundColour(*wxRED);

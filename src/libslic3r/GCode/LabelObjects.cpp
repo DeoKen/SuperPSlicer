@@ -2,8 +2,10 @@
 
 #include <algorithm>
 #include <cstdio>
-#include <map>
+#include <set>
 #include <cassert>
+
+#include <boost/algorithm/string/case_conv.hpp>
 
 #include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/GCode/GCodeWriter.hpp"
@@ -59,19 +61,27 @@ void LabelObjects::init(const SpanOfConstPtrs<PrintObject>& objects, LabelObject
     if (m_label_objects_style == LabelObjectsStyle::Disabled)
         return;
 
-    std::map<const ModelObject*, std::vector<const PrintInstance*>> model_object_to_print_instances;
+    // In the order of the objects, not of their addresses in memory (stock): the same project gives the same G-code every time.
+    std::vector<std::pair<const ModelObject*, std::vector<const PrintInstance*>>> model_object_to_print_instances;
 
     // Iterate over all PrintObjects and their PrintInstances, collect PrintInstances which
     // belong to the same ModelObject.
     for (const PrintObject* po : objects)
-        for (const PrintInstance& pi : po->instances())
-            model_object_to_print_instances[pi.model_instance->get_object()].emplace_back(&pi);
+        for (const PrintInstance& pi : po->instances()) {
+            const ModelObject *model_object = pi.model_instance->get_object();
+            auto it = std::find_if(model_object_to_print_instances.begin(), model_object_to_print_instances.end(),
+                                   [model_object](const auto &item) { return item.first == model_object; });
+            if (it == model_object_to_print_instances.end())
+                it = model_object_to_print_instances.insert(it, { model_object, {} });
+            it->second.emplace_back(&pi);
+        }
 
     // Now go through the map, assign a unique_id to each of the PrintInstances and get the indices of the
     // respective ModelObject and ModelInstance so we can use them in the tags. This will maintain
     // indices even in case that some instances are rotated (those end up in different PrintObjects)
     // or when some are out of bed (these ModelInstances have no corresponding PrintInstances).
     int unique_id = 0;
+    std::set<std::string> klipper_names;
     for (const auto& [model_object, print_instances] : model_object_to_print_instances) {
         const ModelObjectPtrs& model_objects = model_object->get_model()->objects;
         int object_id = int(std::find(model_objects.begin(), model_objects.end(), model_object) - model_objects.begin());
@@ -115,6 +125,11 @@ void LabelObjects::init(const SpanOfConstPtrs<PrintObject>& objects, LabelObject
                     // Disallow Klipper special chars, common illegal filename chars, etc.
                     const std::string banned = "\b\t\n\v\f\r \"#%&\'*-./:;<>\\";
                     std::replace_if(name.begin(), name.end(), [&banned](char c) { return banned.find(c) != std::string::npos; }, '_');
+                    // Klipper excludes objects by their name, upper or lower case: two objects of the same name (the same file loaded
+                    // twice) were cancelled together (stock). The second one gets "_2".
+                    const std::string first_name = name;
+                    for (int n = 2; ! klipper_names.insert(boost::to_upper_copy(name)).second; ++ n)
+                        name = first_name + "_" + std::to_string(n);
                 }
             }
 

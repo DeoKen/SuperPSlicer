@@ -790,6 +790,10 @@ private:
     void                finalize_first_layer_convex_hull();
 
     mutable std::shared_ptr<SeamPlacerCache> m_seam_placer_cache;
+
+    // One pass of apply(), with the shrinkage compensation of the filaments used by the objects before it.
+    ApplyStatus apply_once(const Model &model, DynamicPrintConfig config, std::vector<std::string> *warnings, const DynamicPrintConfig *original_config);
+    Vec3d       m_applied_shrinkage_compensation { Vec3d::Ones() };
     void                alert_when_supports_needed();
 
     // Islands of objects and their supports extruded at the 1st layer.

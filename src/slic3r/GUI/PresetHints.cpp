@@ -80,7 +80,9 @@ static std::string cooling_description_features(const Preset &preset, const int 
     const int top               = fan_option(preset, "top_fan_speed") >= 0 ? fan_option(preset, "top_fan_speed") : solid;
     const int support           = fan_option(preset, "support_material_fan_speed");
     const int support_interface = fan_option(preset, "support_material_interface_fan_speed") >= 0 ? fan_option(preset, "support_material_interface_fan_speed") : support;
-    const int overhangs         = fan_option(preset, "overhangs_fan_speed");
+    // The dynamic overhang fan speeds replace the overhang perimeters fan speed and the bridge fan on overhangs.
+    const bool dynamic_overhangs = preset.config.has("enable_dynamic_fan_speeds") && preset.config.opt_bool("enable_dynamic_fan_speeds", 0);
+    const int overhangs         = dynamic_overhangs ? -1 : fan_option(preset, "overhangs_fan_speed");
     const int internal_bridges  = fan_option(preset, "internal_bridge_fan_speed");
     const std::vector<std::pair<std::string, int>> features {
         { _u8L("internal perimeters"),       perimeter },
@@ -103,11 +105,14 @@ static std::string cooling_description_features(const Preset &preset, const int 
     if (! list.empty())
         out += "\n" + GUI::format(_L("Fan speed of their own, used even if lower: %1%."), list);
 
+    if (dynamic_overhangs)
+        out += "\n" + _u8L("Overhangs: fan speed from the \"Dynamic overhang fan speeds\" graph, by overlap with the layer below.");
+
     // Bridges, and overhangs / internal bridges without a fan speed of their own: the bridge fan only raises the fan.
     const int bridge_fan_speed = fan_option(preset, "bridge_fan_speed");
     if (bridge_fan_speed > 0) {
         std::string bridges = _u8L("Bridges");
-        if (overhangs < 0)
+        if (overhangs < 0 && ! dynamic_overhangs)
             bridges += ", " + _u8L("overhangs");
         if (internal_bridges < 0)
             bridges += ", " + _u8L("internal bridges");
@@ -216,7 +221,8 @@ std::string PresetHints::maximum_volumetric_flow_description(const PresetBundle 
     double brim_speed                       = print_config.has("brim_speed") ? print_config.get_abs_value("brim_speed", support_material_speed) : 0.;
     if (brim_speed <= 0.)
         brim_speed = support_material_speed;
-    const bool has_skirt_brim               = print_config.opt_int("skirts") > 0 || print_config.opt_float("brim_width") > 0;
+    const bool has_skirt_brim               = print_config.opt_int("skirts") > 0 ||
+        (print_config.opt_float("brim_width") > 0 && print_config.opt_enum<BrimType>("brim_type") != btNoBrim);
     const bool skirt_above_first_layer      = print_config.opt_int("skirts") > 0 &&
         (print_config.opt_int("skirt_height") > 1 || print_config.opt_serialize("draft_shield") != "disabled");
     double bridge_flow_ratio                = print_config.opt_float("bridge_flow_ratio");

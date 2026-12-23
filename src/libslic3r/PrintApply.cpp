@@ -1169,6 +1169,23 @@ static void validate_print_config_change(const PrintConfig &old_config, const Dy
 
 Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_config, std::vector<std::string> *warnings, const DynamicPrintConfig* original_config)
 {
+    // The shrinkage compensation scales the new PrintObjects, but the filaments it is taken from are only known from the
+    // PrintObjects of the last apply(): none the first time, so a single apply() (command line) had no shrinkage compensation, and
+    // after a change of the filament of an object the one of the old filament was used (stock). Apply again when it changed.
+    const auto any_set = [&new_full_config](const char *key) {
+        const auto *opt = new_full_config.option<ConfigOptionPercents>(key);
+        return opt != nullptr && std::any_of(opt->values.begin(), opt->values.end(), [](double v) { return v != 0.; });
+    };
+    if (! any_set("filament_shrinkage_compensation_xy") && ! any_set("filament_shrinkage_compensation_z"))
+        return this->apply_once(model, std::move(new_full_config), warnings, original_config);
+    ApplyStatus status = this->apply_once(model, new_full_config, warnings, original_config);
+    if (! m_objects.empty() && this->shrinkage_compensation() != m_applied_shrinkage_compensation)
+        status = std::max(status, this->apply_once(model, std::move(new_full_config), warnings, original_config));
+    return status;
+}
+
+Print::ApplyStatus Print::apply_once(const Model &model, DynamicPrintConfig new_full_config, std::vector<std::string> *warnings, const DynamicPrintConfig* original_config)
+{
 #ifdef _DEBUG
     check_model_ids_validity(model);
 #endif /* _DEBUG */
@@ -1537,10 +1554,11 @@ Print::ApplyStatus Print::apply(const Model &model, DynamicPrintConfig new_full_
         PrintObjectPtrs print_objects_new;
         print_objects_new.reserve(std::max(m_objects.size(), m_model.objects.size()));
         bool new_objects = false;
+        m_applied_shrinkage_compensation = this->shrinkage_compensation();
         // Walk over all new model objects and check, whether there are matching PrintObjects.
         for (ModelObject *model_object : m_model.objects) {
             ModelObjectStatus &model_object_status = const_cast<ModelObjectStatus&>(model_object_status_db.reuse(*model_object));
-            model_object_status.print_instances    = print_objects_from_model_object(*model_object, this->shrinkage_compensation());
+            model_object_status.print_instances    = print_objects_from_model_object(*model_object, m_applied_shrinkage_compensation);
             std::vector<const PrintObjectStatus*> old;
             old.reserve(print_object_status_db.count(*model_object));
             for (const PrintObjectStatus &print_object_status : print_object_status_db.get_range(*model_object))

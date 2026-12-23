@@ -140,7 +140,6 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
         "gap_fill_fan_speed",
         "support_material_fan_speed",
         "support_material_interface_fan_speed",
-        "enable_dynamic_fan_speeds",
         "overhangs_dynamic_fan_speed",
         "chamber_temperature",
         "chamber_minimal_temperature",
@@ -345,7 +344,10 @@ bool Print::invalidate_state_by_config_options(const ConfigOptionResolver & /* n
             steps.emplace_back(psSkirtBrim);
         } else if (opt_key == "avoid_crossing_curled_overhangs") {
             osteps.emplace_back(posEstimateCurledExtrusions);
-        } else if (opt_key == "automatic_extrusion_widths") {
+        } else if (opt_key == "automatic_extrusion_widths"
+            // Splits the perimeters over the overhangs (posCalculateOverhangingPerimeters changes the perimeters in place). Stock only
+            // exported the G-code again: switched on after slicing, it did nothing until the perimeters were made again.
+            || opt_key == "enable_dynamic_fan_speeds") {
             osteps.emplace_back(posPerimeters);
         } else if (opt_key == "toolchange_ordering") {
             steps.emplace_back(psWipeTower);
@@ -1102,7 +1104,8 @@ std::string Print::export_gcode(const std::string& path_template, GCodeProcessor
     std::unique_ptr<GCodeGenerator> gcode(new GCodeGenerator(const_cast<const Print*>(this)));
     gcode->do_export(this, path.c_str(), result, thumbnail_cb);
 
-    if (m_conflict_result.has_value())
+    // No result from the command line (stock crashed there when the objects touch).
+    if (result != nullptr && m_conflict_result.has_value())
         result->conflict_result = *m_conflict_result;
 
     if (result)

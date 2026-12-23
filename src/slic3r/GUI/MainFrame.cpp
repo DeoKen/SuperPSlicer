@@ -1764,7 +1764,7 @@ void MainFrame::init_menubar_as_editor()
         [](wxCommandEvent&) { show_calibration_dialog(CalibrationType::AdaptivePA); }, "", nullptr,
         [this]() { return plater()->printer_technology() == ptFFF; }, this);
     append_menu_item(calibrationMenu, wxID_ANY, _L("Adaptive pressure advance res&ults") + dots,
-        _L("Type the best value of each test of the last adaptive pressure advance calibration: written into the filament settings."),
+        _L("Type the best value of each test of the adaptive pressure advance calibrations: written into the filament settings."),
         [](wxCommandEvent&) { show_calibration_dialog(CalibrationType::AdaptivePAResults); }, "", nullptr,
         [this]() { return plater()->printer_technology() == ptFFF; }, this);
     calibrationMenu->AppendSeparator();

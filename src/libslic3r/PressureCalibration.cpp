@@ -192,6 +192,10 @@ void pressure_calibration_apply_settings(DynamicPrintConfig &config, const Press
     set_ints("fan_below_layer_time", 0);
     set_ints("slowdown_below_layer_time", 0);
     set_ints("disable_fan_first_layers", s.first_layer_fan == 0 ? 1 : 0);
+    // No dynamic overhang fan: on the second layer it set the graph's fan at the ends of the arms, which lie on the frame
+    // (another object, see enable_dynamic_overhang_speeds in pressure_calibration_build_walls()).
+    if (auto *opt = config.option<ConfigOptionBools>("enable_dynamic_fan_speeds"); opt != nullptr)
+        opt->values.assign(std::max<size_t>(1, opt->values.size()), false);
 }
 
 static std::string num(double value)

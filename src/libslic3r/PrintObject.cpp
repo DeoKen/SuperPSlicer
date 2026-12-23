@@ -556,6 +556,13 @@ void PrintObject::estimate_curled_extrusions()
             SupportSpotsGenerator::estimate_malformations(this->layers(), params);
             m_print->throw_if_canceled();
             BOOST_LOG_TRIVIAL(debug) << "Estimating areas with curled extrusions - end";
+        } else {
+            // Not needed any more: without the lines of an earlier slice, calculate_overhanging_perimeters() (dynamic fan speeds)
+            // splits the perimeters as a new slice does.
+            for (Layer *layer : m_layers)
+                layer->curled_lines.clear();
+            for (SupportLayer *layer : m_support_layers)
+                layer->curled_lines.clear();
         }
         this->set_done(posEstimateCurledExtrusions);
     }
@@ -744,6 +751,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "top_one_perimeter_type"
             || opt_key == "only_one_perimeter_first_layer") {
             steps.emplace_back(posPerimeters);
+            // The supports leave out the bridging perimeters (SupportMaterialInternal::has_bridging_perimeters()). Stock kept the old supports.
+            if (opt_key != "arc_fitting")
+                steps.emplace_back(posSupportMaterial);
         } else if (
                opt_key == "gap_fill_enabled"
             || opt_key == "gap_fill_speed") {
@@ -868,7 +878,6 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "bottom_fill_pattern"
             || opt_key == "solid_infill_tile_size"
             || opt_key == "external_fill_link_max_length"
-            || opt_key == "fill_angle"
             || opt_key == "solid_infill_direction"
             || opt_key == "rotate_solid_infill_direction"
             || opt_key == "infill_anchor"
@@ -876,7 +885,9 @@ bool PrintObject::invalidate_state_by_config_options(
             || opt_key == "top_infill_extrusion_width"
             || opt_key == "first_layer_extrusion_width") {
             steps.emplace_back(posInfill);
-        } else if (opt_key == "fill_pattern") {
+        } else if (opt_key == "fill_pattern"
+            // The bridges over the sparse infill are turned to its lines (bridge_over_infill()). Stock kept the old bridges.
+            || opt_key == "fill_angle") {
             steps.emplace_back(posPrepareInfill);
         } else if (opt_key == "over_bridge_speed") {
             const auto *old_speed = old_config.option<ConfigOptionFloat>(opt_key);
@@ -905,6 +916,7 @@ bool PrintObject::invalidate_state_by_config_options(
             // This value is used for calculating perimeter - infill overlap, thus perimeters need to be recalculated.
             steps.emplace_back(posPerimeters);
             steps.emplace_back(posPrepareInfill);
+            steps.emplace_back(posSupportMaterial);
         } else if (
                opt_key == "external_perimeter_extrusion_width"
             || opt_key == "perimeter_extruder"

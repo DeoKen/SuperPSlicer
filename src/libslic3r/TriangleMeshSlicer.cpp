@@ -178,6 +178,8 @@ public:
     uint16_t        flags { 0 };
     // Color id of sliced facet.
     uint8_t         color { 0 };
+    // Source triangle, see sort_lines_by_facet().
+    int             facet_id { -1 };
 
 #ifdef DEBUG_INTERSECTIONLINE
     enum class Source {
@@ -419,6 +421,22 @@ private:
     std::array<CacheLineAlignedMutex, 64> m_mutexes;
 };
 
+// The triangles are cut in parallel, the lines of a layer come in the order in which the threads reached them. That order decided the
+// order and the start points of the contours, so slicing the same model twice could print symmetric islands the other way round
+// (stock). Back to the order of the triangles, which is the order of a single thread. The lines of one triangle keep their order.
+template<typename ThrowOnCancel>
+static void sort_lines_by_facet(std::vector<IntersectionLines> &lines, const ThrowOnCancel throw_on_cancel_fn)
+{
+    tbb::parallel_for(tbb::blocked_range<size_t>(0, lines.size()), [&lines, throw_on_cancel_fn](const tbb::blocked_range<size_t> &range) {
+        const auto lower = [](const IntersectionLine &l, const IntersectionLine &r) { return l.facet_id < r.facet_id; };
+        for (size_t i = range.begin(); i < range.end(); ++ i) {
+            throw_on_cancel_fn();
+            if (! std::is_sorted(lines[i].begin(), lines[i].end(), lower))
+                std::stable_sort(lines[i].begin(), lines[i].end(), lower);
+        }
+    });
+}
+
 template<typename TransformVertex>
 void slice_facet_at_zs(
     // Scaled or unscaled vertices. transform_vertex_fn may scale zs.
@@ -426,6 +444,7 @@ void slice_facet_at_zs(
     const TransformVertex                            &transform_vertex_fn,
     const stl_triangle_vertex_indices                &indices,
     const Vec3i                                      &edge_ids,
+    const int                                         facet_id,
     const ColorPolygon::Color                         facet_color,
     // Scaled or unscaled zs. If vertices have their zs scaled or transform_vertex_fn scales them, then zs have to be scaled as well.
     const std::vector<float>                         &zs,
@@ -448,6 +467,7 @@ void slice_facet_at_zs(
         // Ignore horizontal triangles. Any valid horizontal triangle must have a vertical triangle connected, otherwise the part has zero volume.
         if (min_z != max_z && slice_facet(*it, vertices, indices, edge_ids, idx_vertex_lowest, false, facet_color, il) == FacetSliceType::Slicing) {
             assert(il.edge_type != IntersectionLine::FacetEdgeType::Horizontal);
+            il.facet_id = facet_id;
             size_t slice_id = it - zs.begin();
             boost::lock_guard<std::mutex> l(lines_mutex(slice_id));
             lines[slice_id].emplace_back(il);
@@ -473,10 +493,11 @@ static inline std::vector<IntersectionLines> slice_make_lines(
             for (int face_idx = range.begin(); face_idx < range.end(); ++ face_idx) {
                 if ((face_idx & 0x0ffff) == 0)
                     throw_on_cancel_fn();
-                slice_facet_at_zs(vertices, transform_vertex_fn, indices[face_idx], face_edge_ids[face_idx], facet_color_fn(face_idx), zs, lines, lines_mutex);
+                slice_facet_at_zs(vertices, transform_vertex_fn, indices[face_idx], face_edge_ids[face_idx], face_idx, facet_color_fn(face_idx), zs, lines, lines_mutex);
             }
         }
     );
+    sort_lines_by_facet(lines, throw_on_cancel_fn);
 
     return lines;
 }
@@ -565,7 +586,8 @@ void slice_facet_with_slabs(
     assert(min_layer == zs.end() ? max_layer == zs.end() : *min_layer >= min_z);
     assert(max_layer == zs.end() || *max_layer > max_z);
 
-    auto emit_slab_edge = [&lines, &lines_mutex](IntersectionLine il, size_t slab_id, bool reverse) {
+    auto emit_slab_edge = [&lines, &lines_mutex, facet_idx](IntersectionLine il, size_t slab_id, bool reverse) {
+        il.facet_id = int(facet_idx);
         if (reverse)
             il.reverse();
         boost::lock_guard<std::mutex> l(lines_mutex(slab_id));
@@ -604,6 +626,7 @@ void slice_facet_with_slabs(
                         };
                         // Don't flip the FacetEdgeType::Top edge, it will be flipped when chaining.
                         // if (! ProjectionFromTop) il.reverse();
+                        il.facet_id = int(facet_idx);
                         boost::lock_guard<std::mutex> l(lines_mutex(line_id));
                         lines.at_slice[line_id].emplace_back(il);
                     }
@@ -722,6 +745,7 @@ void slice_facet_with_slabs(
                 if (type == FacetSliceType::Slicing) {
                     if (! ProjectionFromTop)
                         il.reverse();
+                    il.facet_id = int(facet_idx);
                     size_t line_id = it - zs.begin();
                     boost::lock_guard<std::mutex> l(lines_mutex(line_id));
                     lines.at_slice[line_id].emplace_back(il);
@@ -924,6 +948,10 @@ inline std::pair<SlabLines, SlabLines> slice_slabs_make_lines(
             }
         }
     );
+    for (SlabLines *slab_lines : { &lines_top, &lines_bottom }) {
+        sort_lines_by_facet(slab_lines->at_slice, throw_on_cancel_fn);
+        sort_lines_by_facet(slab_lines->between_slices, throw_on_cancel_fn);
+    }
     return out;
 }
 

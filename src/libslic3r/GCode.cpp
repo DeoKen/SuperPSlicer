@@ -559,7 +559,7 @@ namespace DoExport {
         if (ret.size() < MAX_TAGS_COUNT) check(_u8L("After layer change G-code"), config.layer_gcode.value);
         if (ret.size() < MAX_TAGS_COUNT) check(_u8L("Tool change G-code"), config.toolchange_gcode.value);
         if (ret.size() < MAX_TAGS_COUNT) check(_u8L("Between objects G-code (for sequential printing)"), config.between_objects_gcode.value);
-        if (ret.size() < MAX_TAGS_COUNT) check(_u8L("After extrusion type change G-code"), config.feature_gcode.value);
+        if (ret.size() < MAX_TAGS_COUNT) check(_u8L("Between extrusion role change G-code"), config.feature_gcode.value);
         for (size_t region_id = 0; region_id < print.num_print_regions() && ret.size() < MAX_TAGS_COUNT; ++ region_id)
             check(_u8L("Per region G-code"), print.get_print_region(region_id).config().region_gcode.value);
         if (ret.size() < MAX_TAGS_COUNT) check(_u8L("Auxiliary fan G-code"), print.config().auxiliary_fan_gcode.value);

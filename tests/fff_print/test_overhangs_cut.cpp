@@ -28,9 +28,9 @@
 using namespace Slic3r;
 
 // Fork (doc section 43): overhangs cut (SuperSlicer overhangs_max_slope, overhangs_bridge_threshold). Model: a 30 x 10 x 30 mm wall with a 12 mm horizontal hole along Y at Z 15
-// (tests/data/wall_round_hole.obj, made by Stuff/hole_trail_test.py); on the hole layers the wall is two islands, the
+// (tests/data/wall_round_hole.obj, made by Stuff/Scripts/Test models/hole_trail_test.py); on the hole layers the wall is two islands, the
 // gap between them is the hole width of the layer.
-// Screw holes: tests/data/screw_holes.obj, the block of Stuff/overhang_test.py: for M2, M3, M4, M5, M6 and M8 a counterbore
+// Screw holes: tests/data/screw_holes.obj, the block of Stuff/Scripts/Test models/overhang_test.py: for M2, M3, M4, M5, M6 and M8 a counterbore
 // (4 mm deep, flat ceiling) in the front row and a bore with a dome narrowing into the hole in the back row, printed from
 // below.
 
@@ -262,7 +262,7 @@ TEST_CASE("Overhangs cut: off by default, the slices are unchanged", "[Overhangs
 
 namespace {
 
-// tests/data/overhang_flat_cases.obj (Stuff/overhang_flat_test.py): every case of flat and sloped undersides side by
+// tests/data/overhang_flat_cases.obj (Stuff/Scripts/Test models/overhang_flat_test.py): every case of flat and sloped undersides side by
 // side; boxes in model coordinates (mm), X0 Y0 X1 Y1. The model starts at 0, 0.
 struct FlatCase { const char *name; double x0, y0, x1, y1; };
 const FlatCase flat_cases[] = {

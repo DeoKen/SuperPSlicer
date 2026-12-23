@@ -667,7 +667,7 @@ against `;Z:`, `layer_num+1` against the count of `;LAYER_CHANGE`, and the total
 **What it does.** Reduces the flow of short solid infill lines, which come out over-extruded in small areas (ported from
 SuperSlicer 2.7.63 / OrcaSlicer, after Alexander Moss' Small-Area-Flow-Comp script). Solid infill and top solid infill
 get their extrusion multiplied by a flow factor read from a curve of **line length** → factor. Lines longer than the last
-point (10 mm by default) are not changed.
+point (50 mm by default) are not changed.
 **By line, not by segment (fork, 2026-11-15; SuperSlicer and OrcaSlicer use the segment):** a path is split into lines
 where it turns by more than 60 degrees, and every segment gets the factor of its line's whole length. So a long curved
 line made of many tiny segments (PrusaSlicer's narrow solid areas, arc-like boundaries) is one long line and is not
@@ -676,7 +676,7 @@ link along the wall between two zig-zag lines) gets the mean factor of those lin
 0.3-0.6 mm. Found on a shopping cart key (2026-11-15): with c 1.25 per segment its solid infill got 74 % on average (17 %
 of the length in sub-1 mm segments at 30-36 %, 85 % of which belonged to lines of 10 mm and more) and printed streaky,
 while a key with long straight lines was perfect. Not applied on the first layer (adhesion,
-as SuperSlicer), nor on top surfaces whose pattern is not rectilinear, aligned rectilinear, monotonic or monotonic lines
+as SuperSlicer), nor on top surfaces whose pattern is not rectilinear, aligned rectilinear, monotonic, monotonic lines or one of the patterns in tiles
 (curved patterns are made of many short segments, as OrcaSlicer). Internal solid infill is PrusaSlicer's "ensuring"
 straight line pattern and is always included. The short connections between solid infill lines are reduced too (same
 in SuperSlicer and OrcaSlicer; here they follow their lines, see above).
@@ -1116,7 +1116,7 @@ not an overhang and keeps its speed and fan speed.
 
 **Settings.**
 - Print > Speed > "Overhangs speed" line (as in SuperSlicer):
-  - Maximum: `overhangs_speed`, mm/s or % of the bridges speed, default 100 %. Speed of the overhang perimeters (detected
+  - At 0% overlap: `overhangs_speed`, mm/s or % of the bridges speed, default 100 %. Speed of the overhang perimeters (detected
     with "Detect bridging perimeters"); stock printed them at the bridges speed, so the default keeps stock output.
   - Range: `overhangs_graph_range`, mm or % of the nozzle diameter, default 50 %: how far past the overhang threshold the
     graphs end, measured as the threshold (the middle of the extrusion past the edge of the layer below). Example, 0.4 mm
@@ -1489,7 +1489,7 @@ fewer than 2 values refused; no gap fill in the frame with 0.4 mm lines, a 0.2 /
 perimeters; the 5 mm brim on the first layer only, 5 mm out on every side of the frame, also with a print profile without
 brim or with an inner brim, gap and ears); the like for
 like comparison with Ellis: `fff_print_tests "[.PACompare]"` with `PA_CMP_INI` (print|filament|printer .ini) and
-`PA_CMP_OUT` (folder) writes both G-codes, `python Stuff/compare_pa.py <ellis> <superslicer>` compares them; `fff_print_tests "[PAPattern]"` (one pattern per value and reset, header / start G-code placeholders /
+`PA_CMP_OUT` (folder) writes both G-codes, `python Stuff/Scripts/compare_pa.py <ellis> <superslicer>` compares them; `fff_print_tests "[PAPattern]"` (one pattern per value and reset, header / start G-code placeholders /
 temperatures / speed mode / settings block, extrusions on the bed and E from the cross section, read by the G-code
 processor with the feature types and a time estimate, refused for non-Klipper / keep-out zone / too small bed / bad
 values, print direction rotates the print).
@@ -1673,7 +1673,7 @@ the conversions made. With no printer for that nozzle the selected printer is ke
 more extruders than the printer preset gives its first extruder's values.
 
 Works with G-code from this fork, PrusaSlicer (ASCII 2.4+ and binary G-code) and **SuperSlicer** (`; SuperSlicer_config`
-block). SuperSlicer values are converted with the rules of the bundle converter (`build/convert_ss_bundle.py`): widths,
+block). SuperSlicer values are converted with the rules of the bundle converter (`Stuff/Scripts/Convert SuperSlicer/convert_ss_bundle.py`): widths,
 speeds and accelerations in % of another option than here are resolved to mm or mm/s, disabled fan speeds (`!x`) become
 -1, SuperSlicer-only options with an equivalent here are mapped (`first_layer_size_compensation`, `only_one_perimeter_top`,
 interior brim, `filament_shrink`, dynamic overhang switches, infill direction, small area flow, thumbnails), G-code
@@ -1735,12 +1735,33 @@ PrusaSlicer 2.9.6 bugs found while testing (2026-10-23, 2026-10-27):
   `import_gcode_settings()`); values that still cannot be read keep the default. `read_gcode_settings()` also reads
   G-code without a `..._config = begin/end` block (older Slic3r / PrusaSlicer / SuperSlicer, at least 80 `; key = value`
   lines at the end, as stock), past thumbnails at the end of the file.
+- **Slicing the same project twice gave different G-code** (2026-12-22). Three causes:
+  - The triangles are cut by several threads and the lines of a layer were kept in the order the threads finished; it decides
+    the order and the start of the contours. Now back in the order of the triangles (`sort_lines_by_facet()`,
+    `TriangleMeshSlicer.cpp`), the order of a single thread, so the output is the usual one.
+  - `connect_brim_lines()` (`Brim.cpp`) looked for crossings in a grid that points at the brim lines while it was joining (and
+    reallocating) those lines: it read freed memory, so which brim lines were connected was partly chance.
+  - The labels of the objects (`gcode_label_objects`) were numbered by their address in memory. Now in the order of the objects.
+- **Klipper: two objects of the same name were cancelled together** (2026-12-22). Klipper excludes objects by name, upper or
+  lower case, and the same file loaded twice gave the same `EXCLUDE_OBJECT_DEFINE NAME`. The second one now gets `_2`, etc.
+- **Settings changed after slicing had no (full) effect until something else sliced again** (2026-12-22): dynamic overhang fan
+  switched on (nothing happened), dynamic overhang speeds switched off with the fan left on, infill angle (the bridges over the
+  infill kept the old direction), number of perimeters and other perimeter settings, solid infill width (the supports were not
+  updated).
+- **Shrinkage compensation missing from the command line** (2026-12-22). The filaments used are known from the objects of the
+  previous `Print::apply()`, so a single one had none (the GUI applies more than once), and after changing the filament of an
+  object the old filament's was used. `Print::apply()` now applies again when it changed.
+- **Command line crashes** (2026-12-22): `--merge` without `--dont-arrange`, and exporting objects whose paths collide.
 
 Output: the settings block of G-code from the default config now has `cooling_slowdown_logic = uniform_cooling` instead
 of an empty value (a comment, the moves are unchanged). The golden test treats that line as equal to stock's empty one.
 
 **How to test.** `libslic3r_tests "[Config]"`: "Typed enum vector serializes every value", "normalize_fdm without
 nozzle_diameter". Manually: `superpslicer-console --export-gcode --load "<print preset>.ini" model.stl` no longer crashes.
+`fff_print_tests "[Reslice]"`: changes every setting of the fork (and the stock ones above) on a sliced print and compares with
+a new slice, slices the same model 30 times, object labels, shrinkage, export with a collision. Other settings:
+`set RESLICE_KEYS=key1,key2` then `fff_print_tests "[.Reslice]"`. **Add every new setting to `fork_keys` in
+`tests/fff_print/test_reslice.cpp`.**
 `fff_print_tests "[GCodeSettings]"`: "G-code viewer: SuperSlicer G-code opens" (with / without the block delimiters,
 with / without thumbnails at the end, disabled values); real files: `set SS_GCODE_FILES=a.gcode;b.gcode` then
 `fff_print_tests "[.GCodeFiles]"` (each must open in the viewer, lists what was not converted). Manually: open a
@@ -1917,9 +1938,9 @@ unchanged.
 **How to test.** `fff_print_tests "[Preview]"`: a G-code snippet (overhang piece then a 130 mm wall move: both inserted
 points have the wall's width, height and speed; fails with the stock code) and a sliced cube with a horizontal hole
 (every inserted point matches its move). Models: `Stuff/hole_trail_test.stl` (60 x 10 x 30 wall, 5.5 and 8 mm holes,
-`Stuff/hole_trail_test.py`) and `Stuff/overhang_test.stl` (159 x 10 x 40 wall: round holes 3 / 5.5 / 8 / 12 mm,
+`Stuff/Scripts/Test models/hole_trail_test.py`) and `Stuff/overhang_test.stl` (159 x 10 x 40 wall: round holes 3 / 5.5 / 8 / 12 mm,
 teardrop, diamond, 12 x 6 mm window, arch in the bottom edge, 60 degree slope, 45 degree slope and a 6 mm ledge;
-`Stuff/overhang_test.py`). Slice with the user's profile and look at Speed / Height / Width / Volumetric flow at the
+`Stuff/Scripts/Test models/overhang_test.py`). Slice with the user's profile and look at Speed / Height / Width / Volumetric flow at the
 top of the holes: no fade along the wall; Actual speed still ramps.
 
 ---
@@ -2030,7 +2051,7 @@ a bridge, the area that bridge will cover, instead of growing overhangs into it)
 bridges", fixed (it did nothing under a pocket closing with a flat ceiling) and then removed on 2026-10-30: on a test
 pocket at 25 % it only kept the last layers under the bridge from narrowing by 0.1 mm a side and made the bridge
 longer (12.4 -> 12.8 mm at its default), and the user saw no purpose in it. The key is ignored when a profile or a
-SuperSlicer G-code has it (`PrintConfigDef_ignore`; also dropped by `build/convert_ss_bundle.py`).
+SuperSlicer G-code has it (`PrintConfigDef_ignore`; also dropped by `Stuff/Scripts/Convert SuperSlicer/convert_ss_bundle.py`).
 The region slices are then cut to the supported area grown by the slope (limited
 to 1.5 x the slope, at least 0.5 x, plus the bridges), with SuperSlicer's `smoothen()` against zig-zags, and the layer
 outlines are rebuilt (`make_slices()`). The cut outlines are put in a fixed order (each starting at its lowest point,
@@ -2042,19 +2063,19 @@ slices.
 Differences to SuperSlicer: PrusaSlicer's bridge detector is used for the direction (SuperSlicer's was rewritten; ours
 also drives the normal bridges, so it is left unchanged); SuperSlicer's bridge max length test is never reached
 (`good_line` is still false in `BridgeDetector::detect_angle`), here the length is applied. SuperSlicer "!x" (disabled)
-values are converted to -1 (G-code settings import, `build/convert_ss_bundle.py`); the user's SuperSlicer profile has
+values are converted to -1 (G-code settings import, `Stuff/Scripts/Convert SuperSlicer/convert_ss_bundle.py`); the user's SuperSlicer profile has
 the defaults (0, disabled, 2).
 
 **How to test.** `fff_print_tests "[OverhangsCut]"` (also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
 without the cut the top closes by more than 0.6 mm per layer, at 50 % (0.2 mm) by at most 0.4 mm (both sides) with a flat
 bridge over 3 mm wide; bridge max length 0 cuts to the top; the options don't change anything while the slope is 0.
-`tests/data/screw_holes.obj` (the screw hole block of `Stuff/overhang_test.py`, written by
-`python overhang_test.py overhang_test.stl ../tests/data/screw_holes.obj`), 0.2 mm layers, 4 perimeters, 25 %, overhang
+`tests/data/screw_holes.obj` (the screw hole block of `Stuff/Scripts/Test models/overhang_test.py`, written by
+`python "Stuff/Scripts/Test models/overhang_test.py" Stuff/overhang_test.stl tests/data/screw_holes.obj`), 0.2 mm layers, 4 perimeters, 25 %, overhang
 threshold 0: for the counterbores M2..M8, no overhang below the ceiling, the ceiling as sliced (overhang perimeters
 around the hole), from there one hole of the model's size per layer and no overhang above the ceiling; for the domes,
 never an overhang perimeter, one hole per layer narrowing by at most the slope, the model's size from 2.5 mm above the
 dome (with the slope ring rule taken out, the domes fail).
-`tests/data/overhang_flat_cases.obj` (made by `Stuff/overhang_flat_test.py`, which also writes `Stuff/overhang_flat_test.stl`
+`tests/data/overhang_flat_cases.obj` (made by `Stuff/Scripts/Test models/overhang_flat_test.py`, which also writes `Stuff/overhang_flat_test.stl`
 with the same 26 cases for slicing and printing), sliced with 0 and 35 %: groove (also turned 30 degrees), ledge, tunnel,
 mushroom, counterbore, staircase, blind pocket, ledge round a corner and a block starting in the air as sliced on every
 layer; since 2026-11-16 (holes only) also as sliced: 30 and 45 degree chamfers, 5 degree slope, a column flaring out, a
@@ -2128,7 +2149,7 @@ piece that direction instead of the detected one; a surface over the pieces of t
 keeps the zones as they are. Overhang perimeters along the slot edges are the usual "Detect bridging perimeters" ones.
 
 **How to test.** `fff_print_tests "[FloatingHoles]"` on `tests/data/screw_holes.obj` (the screw hole block of
-`Stuff/overhang_test.py`, now Y 20..100, its third row at Y 70: a 1.6 mm round hole, a 3 x 7 mm slot, a 5 mm square turned
+`Stuff/Scripts/Test models/overhang_test.py`, now Y 20..100, its third row at Y 70: a 1.6 mm round hole, a 3 x 7 mm slot, a 5 mm square turned
 20 degrees, a 4 mm hole off center in a 16 x 8 mm cavity, a 6 mm hexagon in a 12 mm hexagon cavity; each over a 4 mm
 deep cavity; a fourth row at Y 90 has a 10 mm countersink printed from below into a 3.4 mm hole): off by default, no
 bridge layers, the voids marked on the ceiling layer only (11), and the warning counts 10 holes (6 counterbores + 4; not
@@ -2291,6 +2312,9 @@ lines sorted by acceleration then flow, PA rounded to 4 decimals, flow to 2; `ad
 ADVANCE=` takes effect at the queued move without a pause, unless the smoothing changes, which includes switching between 0
 and a value (then it flushes the move queue): relevant for the adaptive PA step.
 
+**Fan.** The pressure calibrations switch the filament's dynamic overhang fan speeds off (2026-12-22): on the second layer it
+replaced the fan of the dialog at the ends of the arms, which lie on the frame (another object).
+
 **How to test.** `fff_print_tests "[AdaptivePACalibration]"`: default speeds (small perimeter speed in mm/s and in %, the
 fastest of the % speeds, capped by the max volumetric speed, one value when all are the same), default accelerations (the
 user's Voron with the speed mode Slow / Off / Fast, the default acceleration in mm/s² and %, slow / fast in %), the nozzle
@@ -2406,7 +2430,7 @@ from where the points are, not their distance to the outline).
 classic generator's within 0.001 mm (measured 0.000003; Arachne without the option: 0.020 mm away, checked > 0.005) and
 as consistent between layers as classic; a 0.7 mm wall (narrowed lines) identical to Arachne without the option; off by
 default. The golden test lists the key (default off = stock output). Manual: slice `Stuff/arachne_wall_test.stl` with Arachne, Arachne + this option and
-classic, run `python Stuff/arachne_wall_test_measure.py <the three G-codes>`: A/B/C close to classic with the option.
+classic, run `python "Stuff/Scripts/Test models/arachne_wall_test_measure.py" <the three G-codes>`: A/B/C close to classic with the option.
 
 ---
 
