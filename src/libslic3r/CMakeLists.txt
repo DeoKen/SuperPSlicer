@@ -430,6 +430,8 @@ set(SLIC3R_SOURCES
     TriangleSetSampling.hpp
     TriangleSelectorWrapper.cpp
     TriangleSelectorWrapper.hpp
+    WallLines.cpp
+    WallLines.hpp
     MTUtils.hpp
     Zipper.hpp
     Zipper.cpp

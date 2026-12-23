@@ -16,6 +16,7 @@
 #include <array>
 #include <map>
 #include <memory>
+#include <optional>
 #include <utility>
 #include <vector>
 #include <cassert>
@@ -266,6 +267,37 @@ public:
         float m_z_range_bottom;
     };
 
+    // Fork: a band of a wall (WallLines::Strip): the points of the given facets within half_width of the vertical plane
+    // through center, across which `across` (horizontal unit vector) points, and between the two heights. World coordinates.
+    class Band : public Cursor
+    {
+    public:
+        Band() = delete;
+        explicit Band(const Vec3d &center, const Vec3d &across, double half_width, double z_min, double z_max, std::vector<int> facets, const Transform3d &trafo);
+        ~Band() override = default;
+
+        bool is_pointer_in_triangle(const Vec3f &p1, const Vec3f &p2, const Vec3f &p3) const override;
+        bool is_mesh_point_inside(const Vec3f &point) const override;
+        bool is_any_edge_inside_cursor(const Triangle &tr, const std::vector<Vertex> &vertices) const override;
+        bool is_facet_visible(int facet_idx, const std::vector<Vec3f> &face_normals) const override;
+
+        std::vector<int> get_facets_to_select(int facet_idx, const std::vector<Vertex> &vertices, const std::vector<Triangle> &triangles, int orig_size_vertices, int orig_size_indices) const override { return m_facets; }
+
+        // Is any part of the segment a-b in the rectangle around (0, 0) with these half sizes?
+        static bool is_segment_inside(const Vec2d &a, const Vec2d &b, const Vec2d &half_size);
+
+    private:
+        // The distance across the plane and the height, from the middle of the band.
+        Vec2d to_band(const Vec3f &mesh_point) const;
+
+        Transform3d      m_trafo;
+        Vec3d            m_center;
+        Vec3d            m_across;
+        Vec2d            m_half_size;
+        // Sorted.
+        std::vector<int> m_facets;
+    };
+
     struct TriangleBitStreamMapping
     {
         // Index of the triangle to which we assign the bitstream containing splitting information.
@@ -393,6 +425,18 @@ public:
     // Remap triangle states according to the given mapping. Merges split
     // triangles whose children end up with identical states after remapping.
     void remap_states(const std::map<TriangleStateType, TriangleStateType>& remap);
+
+    // Fork: the same for the pieces of one facet of the mesh.
+    void remap_facet(int facet_idx, const std::map<TriangleStateType, TriangleStateType> &remap);
+
+    // Fork: the piece painted with this state nearest to a point (world coordinates), within max_distance (mm).
+    struct PaintedPiece
+    {
+        // Facet of the mesh and the middle of the piece (mesh coordinates).
+        int   facet;
+        Vec3f center;
+    };
+    std::optional<PaintedPiece> nearest_painted_piece(const Vec3d &point, const Transform3d &trafo, TriangleStateType state, double max_distance) const;
 
     // Clear everything and make the tree empty.
     void reset();

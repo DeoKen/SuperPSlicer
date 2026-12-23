@@ -34,6 +34,7 @@ add_executable(${_TEST_NAME}_tests
 	test_seam_notch.cpp
 	test_seam_attractor.cpp
 	test_seam_avoid_overhangs.cpp
+	test_seam_wall_lines.cpp
 	test_brim_ss.cpp
 	test_brim_paint.cpp
 	test_klipper_limits.cpp

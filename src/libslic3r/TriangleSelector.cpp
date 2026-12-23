@@ -11,6 +11,7 @@
 #include <queue>
 #include <cstring>
 
+#include "libslic3r/AABBTreeIndirect.hpp"
 #include "libslic3r/Geometry.hpp"
 #include "libslic3r/Point.hpp"
 #include "libslic3r/TriangleMesh.hpp"
@@ -1140,6 +1141,37 @@ void TriangleSelector::remap_states(const std::map<TriangleStateType, TriangleSt
             this->remove_useless_children(int(facet_idx));
         }
     }
+}
+
+void TriangleSelector::remap_facet(int facet_idx, const std::map<TriangleStateType, TriangleStateType> &remap)
+{
+    assert(this->is_original_triangle(facet_idx));
+    std::vector<int> pieces{ facet_idx };
+    while (! pieces.empty()) {
+        Triangle &tr = m_triangles[pieces.back()];
+        pieces.pop_back();
+        if (tr.is_split())
+            pieces.insert(pieces.end(), tr.children.begin(), tr.children.begin() + tr.number_of_split_sides() + 1);
+        else if (const auto it = remap.find(tr.get_state()); it != remap.end())
+            tr.set_state(it->second);
+    }
+    this->remove_useless_children(facet_idx);
+}
+
+std::optional<TriangleSelector::PaintedPiece> TriangleSelector::nearest_painted_piece(const Vec3d &point, const Transform3d &trafo, TriangleStateType state, double max_distance) const
+{
+    std::optional<PaintedPiece> out;
+    double best = sqr(max_distance);
+    for (const Triangle &tr : m_triangles)
+        if (tr.valid() && ! tr.is_split() && tr.get_state() == state) {
+            const Vec3f &a = m_vertices[tr.verts_idxs[0]].v, &b = m_vertices[tr.verts_idxs[1]].v, &c = m_vertices[tr.verts_idxs[2]].v;
+            const Vec3d  closest = AABBTreeIndirect::detail::closest_point_to_triangle<Vec3d>(point, trafo * a.cast<double>(), trafo * b.cast<double>(), trafo * c.cast<double>());
+            if (const double d = (closest - point).squaredNorm(); d <= best) {
+                best = d;
+                out  = PaintedPiece{ tr.source_triangle, Vec3f((a + b + c) / 3.f) };
+            }
+        }
+    return out;
 }
 
 // called by select_patch()->select_triangle()...select_triangle()
@@ -2459,6 +2491,67 @@ std::vector<int> TriangleSelector::HeightRange::get_facets_to_select(const int f
     }
 
     return facets_to_check;
+}
+
+TriangleSelector::Band::Band(const Vec3d &center, const Vec3d &across, double half_width, double z_min, double z_max, std::vector<int> facets, const Transform3d &trafo)
+    : Cursor(Vec3f::Zero(), float(half_width), trafo, ClippingPlane())
+    , m_trafo(trafo), m_center(center.x(), center.y(), 0.5 * (z_min + z_max)), m_across(across)
+    // A bit more, for the vertices at the ends of the wall.
+    , m_half_size(half_width, 0.5 * (z_max - z_min) + 1e-3), m_facets(std::move(facets))
+{
+    std::sort(m_facets.begin(), m_facets.end());
+    use_world_coordinates = true;
+    m_edge_limit          = float(std::clamp(half_width / 5., 0.1, 0.5));
+}
+
+Vec2d TriangleSelector::Band::to_band(const Vec3f &mesh_point) const
+{
+    const Vec3d v = m_trafo * mesh_point.cast<double>() - m_center;
+    return { v.dot(m_across), v.z() };
+}
+
+bool TriangleSelector::Band::is_segment_inside(const Vec2d &a, const Vec2d &b, const Vec2d &half_size)
+{
+    double t0 = 0., t1 = 1.;
+    for (int i = 0; i < 2; ++ i) {
+        const double d = b[i] - a[i];
+        if (std::abs(d) < 1e-9) {
+            if (std::abs(a[i]) > half_size[i])
+                return false;
+            continue;
+        }
+        const double ta = (- half_size[i] - a[i]) / d, tb = (half_size[i] - a[i]) / d;
+        t0 = std::max(t0, std::min(ta, tb));
+        t1 = std::min(t1, std::max(ta, tb));
+    }
+    return t0 <= t1;
+}
+
+bool TriangleSelector::Band::is_pointer_in_triangle(const Vec3f &p1, const Vec3f &p2, const Vec3f &p3) const
+{
+    // The middle of the band: a triangle around the whole band has no side in it.
+    const Vec2d  a = this->to_band(p1), b = this->to_band(p2), c = this->to_band(p3);
+    const double ab = cross2(a, b), bc = cross2(b, c), ca = cross2(c, a);
+    return (ab > 0. && bc > 0. && ca > 0.) || (ab < 0. && bc < 0. && ca < 0.);
+}
+
+bool TriangleSelector::Band::is_mesh_point_inside(const Vec3f &point) const
+{
+    const Vec2d p = this->to_band(point);
+    return std::abs(p.x()) <= m_half_size.x() && std::abs(p.y()) <= m_half_size.y();
+}
+
+bool TriangleSelector::Band::is_any_edge_inside_cursor(const Triangle &tr, const std::vector<Vertex> &vertices) const
+{
+    std::array<Vec2d, 3> pts;
+    for (size_t i = 0; i < 3; ++ i)
+        pts[i] = this->to_band(vertices[tr.verts_idxs[i]].v);
+    return is_segment_inside(pts[0], pts[1], m_half_size) || is_segment_inside(pts[1], pts[2], m_half_size) || is_segment_inside(pts[2], pts[0], m_half_size);
+}
+
+bool TriangleSelector::Band::is_facet_visible(int facet_idx, const std::vector<Vec3f> &) const
+{
+    return std::binary_search(m_facets.begin(), m_facets.end(), facet_idx);
 }
 
 } // namespace Slic3r

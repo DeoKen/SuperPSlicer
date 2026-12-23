@@ -71,6 +71,7 @@ Contents:
 52. [Gradual infill under tops](#52-gradual-infill-under-tops)
 53. [Arches infill](#53-arches-infill)
 54. [Avoid seams on overhangs](#54-avoid-seams-on-overhangs)
+55. [Seam painting: lines](#55-seam-painting-lines)
 25. [Testing](#testing)
 
 ---
@@ -2657,6 +2658,43 @@ and is part of the seam placer cache key (section 21).
 
 **How to test.** `fff_print_tests "[SeamAvoidOverhangs]"`: a block with one leaning side and one with all sides leaning (every seam position), a
 corner on an overhang with "Nearest", an evenly leaning wall, painting. In the viewer: show the seams, compare with the option off.
+
+---
+
+## 55. Seam painting: lines
+
+**What it does.** Seam painting has a second tool, **Line** (the default; **Brush** is the stock painting). Like the Edge tool of the
+paint-on brim (section 23), it highlights what a click paints, so the seam is on an exact line and not somewhere in a wide brush stroke.
+
+- **Left click: enforce the seam on the yellow line.** Near a corner of the part (12 pixels on the screen) it is the corner, from its
+  bottom to its top, also slanted or bent. Anywhere else it is the line straight up and down through the cursor; it follows the slope of
+  the wall and stops where the wall ends (a ledge, the top). Zoom in to paint a line close to a corner.
+- **Right click: block the red tinted area.** The wall between two corners; the enforced lines on it stay. When the corners are
+  rounded: the flat side up to the rounding, if it is wider than *Block width*. On a round part, or one with a single corner, a band around the cursor.
+- **Shift + left click: remove** the painted line under the cursor, or else the blocked area.
+
+**Settings** (in the tool's window, back to their default at every start):
+
+- *Corner angle* (30 degrees): the outline of a layer has a corner where it turns by more than this. Finely rounded corners are not corners.
+- *Max height* (0 = whole line): paints only this much of the height, centered on the cursor and kept within the line. Also for the
+  band, not for a wall between two corners.
+- *Block width* (5 mm): width of the band.
+
+A line is 0.4 mm wide. Slicing is unchanged: the painting is the same as from the brush, also in the 3mf. "Clipping of view" only decides what can be clicked,
+the whole highlighted line is painted.
+
+**How it works.** `WallLines.cpp` (libslic3r) prepares the mesh of a part in world coordinates. The corner is the angle between the horizontal directions of the
+two facets of an edge, so the edge between a wall and a chamfer above it is not one. `corner_line()` takes the
+nearest corner edge over the surface and follows it both ways while it keeps going up (down), bends less than 60 degrees and stays above half the
+corner angle. `straight_line()` cuts the surface with the vertical plane through the cursor, facet by facet, until a facet rises less than 0.1 mm per mm.
+`wall()` collects the facets up to the corners; it is `closed` when it faces every direction or when both sides of a corner belong to it, then `flat_side()` (facets
+within 2 degrees of the one under the cursor) or else `strip()` is used. Painting: a capsule of 0.2 mm radius along the line, `TriangleSelector::Band` for the band, whole facets for a wall
+(`TriangleSelector::remap_facet()`). Removing selects everything connected with the same state (the stock bucket fill). The mouse and the
+drawing are in `GLGizmoSeam::gizmo_event()`, `update_hover()` and `render_hover()`.
+
+**How to test.** `fff_print_tests "[SeamWallLines]"`: lines of a cube (also scaled and mirrored), a ledge, a cone and a cylinder; painting, blocking and
+removing; the seam of a sliced cube is on the painted corner or line for every seam position; no seam on a blocked wall. Manually: seam painting,
+hover a corner, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
 
 ---
 
