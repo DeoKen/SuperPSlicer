@@ -2,7 +2,10 @@
 #include <catch2/catch_approx.hpp>
 
 #include <boost/algorithm/string/predicate.hpp>
+#include <algorithm>
 #include <cmath>
+#include <limits>
+#include <random>
 #include <string>
 #include <vector>
 
@@ -174,6 +177,51 @@ TEST_CASE("Gradual infill: a top a little below its neighbor uses the same steps
     CHECK(tops[1].polygons == text);
     CHECK(tops[2].bottom_z == 9.6);
     CHECK(tops[3].bottom_z == 9.2);
+}
+
+TEST_CASE("Gradual infill: lines are cut without mixing up their points", "[GradualInfill]") {
+    // Clipper returns (5, 4) (2, 0) (7, 2) (4, 2) for this line, although it does not touch the area: a line from (2, 0) to (7, 2) which was not there.
+    const Polyline  line { Point::new_scale(7., 2.), Point::new_scale(4., 2.), Point::new_scale(2., 0.), Point::new_scale(5., 4.) };
+    const Polylines outside = gradual_infill_cut({ line }, { square(3.5, 3.5, 4.5, 4.5) }, false);
+    REQUIRE(outside.size() == 1);
+    Points points = outside.front().points;
+    if (points.front() != line.points.front())
+        std::reverse(points.begin(), points.end());
+    CHECK(points == line.points);
+    CHECK(gradual_infill_cut({ line }, { square(3.5, 3.5, 4.5, 4.5) }, true).empty());
+
+    // Random zigzag lines with many horizontal segments: every part lies on the line, on the right side of the border, and nothing is missing.
+    std::mt19937 rng(1);
+    const auto random = [&rng](int n) { return int(rng() % n); };
+    size_t not_on_line = 0, wrong_side = 0, wrong_length = 0;
+    for (int i = 0; i < 2000; ++ i) {
+        Points zigzag { Point::new_scale(random(12), random(12)) };
+        for (int n = 2 + random(9); n > 0; -- n)
+            zigzag.emplace_back(Point::new_scale(random(12), 0.) + Point(0, random(2) ? zigzag.back().y() : Point::new_scale(0., random(12)).y()));
+        zigzag.erase(std::unique(zigzag.begin(), zigzag.end()), zigzag.end());
+        if (zigzag.size() < 2)
+            continue;
+        const Lines      segments = Polyline(zigzag).lines();
+        const double     x0 = 0.5 + random(9), y0 = 0.5 + random(9), x1 = x0 + 1. + random(5), y1 = y0 + 1. + random(5);
+        const ExPolygons area { square(x0, y0, x1, y1) };
+        // A line may touch a corner.
+        const ExPolygon  grown = square(x0 - 0.001, y0 - 0.001, x1 + 0.001, y1 + 0.001), shrunk = square(x0 + 0.001, y0 + 0.001, x1 - 0.001, y1 - 0.001);
+        double           length = 0.;
+        for (const bool inside : { false, true })
+            for (const Polyline &part : gradual_infill_cut({ Polyline(zigzag) }, area, inside))
+                for (const Line &l : part.lines()) {
+                    length += l.length();
+                    double distance = std::numeric_limits<double>::max();
+                    for (const Line &s : segments)
+                        distance = std::min(distance, std::max(s.distance_to(l.a), s.distance_to(l.b)));
+                    not_on_line += distance > 10.;
+                    wrong_side  += l.length() > scaled<double>(0.001) && (inside ? ! grown.contains(l.midpoint()) : shrunk.contains(l.midpoint()));
+                }
+        wrong_length += std::abs(length - Polyline(zigzag).length()) > scaled<double>(0.001);
+    }
+    CHECK(not_on_line == 0);
+    CHECK(wrong_side == 0);
+    CHECK(wrong_length == 0);
 }
 
 TEST_CASE("Gradual infill: steps below both tops of a stepped block", "[GradualInfill]") {

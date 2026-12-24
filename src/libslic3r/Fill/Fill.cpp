@@ -268,7 +268,7 @@ static void clip_gradual_infill(const SurfaceFill &fill, Polylines &polylines)
 {
     if (fill.clip.empty())
         return;
-    polylines = diff_pl(polylines, fill.clip);
+    polylines = gradual_infill_cut(polylines, fill.clip, false);
     const double min_length = scaled<double>(2. * fill.params.spacing);
     polylines.erase(std::remove_if(polylines.begin(), polylines.end(), [min_length](const Polyline &pl) { return pl.length() < min_length; }), polylines.end());
 }
@@ -770,8 +770,8 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
                     if (! surface_fill.bridge_area.empty()) {
                         // The first layer of a step of the gradual infill, over the gaps of the step below: with the flow of the
                         // sparse infill, but the speed, acceleration and fan of the internal bridges.
-                        if (Polylines bridges = intersection_pl(polylines, surface_fill.bridge_area); ! bridges.empty()) {
-                            polylines = diff_pl(polylines, surface_fill.bridge_area);
+                        if (Polylines bridges = gradual_infill_cut(polylines, surface_fill.bridge_area, true); ! bridges.empty()) {
+                            polylines = gradual_infill_cut(polylines, surface_fill.bridge_area, false);
                             auto *eec_bridges = polylines.empty() ? eec : new ExtrusionEntityCollection();
                             eec_bridges->no_sort = eec->no_sort;
                             extrusion_entities_append_paths(

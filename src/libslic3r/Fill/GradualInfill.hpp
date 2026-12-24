@@ -8,6 +8,7 @@
 
 #include "libslic3r/ExPolygon.hpp"
 #include "libslic3r/Polygon.hpp"
+#include "libslic3r/Polyline.hpp"
 
 namespace Slic3r {
 
@@ -40,6 +41,10 @@ std::vector<GradualInfillArea> gradual_infill_areas(
 // Tops a little below another top next to them (engraved text, gentle slopes) use the steps of the upper top: their bottom_z is
 // raised by up to max_shift, so that the lines of the steps don't change their direction around them.
 void align_gradual_infill_tops(std::vector<GradualInfillTop> &tops, double max_shift, double max_distance);
+
+// The parts of the lines inside or outside of an area. Cut segment by segment and joined again: Clipper sometimes returns the points
+// of an open line with horizontal segments in the wrong order, which gave slanted lines through the infill.
+Polylines gradual_infill_cut(const Polylines &lines, const ExPolygons &area, bool inside);
 
 } // namespace Slic3r
 

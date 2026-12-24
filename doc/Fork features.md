@@ -2657,9 +2657,11 @@ carried by the wall, and not overhangs smaller than 9 x spacing squared (about 1
 the area below these tops plus a margin that grows with each lower step, so that the lines end on lines of the step below. It stays
 within its island, tops up to half a step below a neighbor (engraved text, gentle slopes) share its steps, and strips of sparse infill too narrow for its pattern are added to the step. `group_fills()` (`Fill/Fill.cpp`)
 adds these areas as aligned rectilinear infill and cuts the lines of the sparse infill there. The internal bridges above are
-anchored to the lines of the steps and cross them.
+anchored to the lines of the steps and cross them. `gradual_infill_cut()` cuts the lines segment by segment and joins them again: cut as a
+whole, Clipper sometimes returned the points of a line with horizontal segments in the wrong order (up to 3 of 100 cut lines, none with
+grid and rectilinear at 45 degrees), which printed a wrong bit of up to 2 mm.
 
-**How to test.** `fff_print_tests "[GradualInfill]"`: densities, areas (islands, two tops), a stepped block (direction, bridges and
+**How to test.** `fff_print_tests "[GradualInfill]"`: densities, areas (islands, two tops), random zigzag lines are cut right, a stepped block (direction, bridges and
 density per step, normal infill elsewhere), other patterns, combined layers, off = same G-code. In the viewer: go down from a
 top, layer by layer; the steps start in the color of the internal bridges.
 

@@ -11,8 +11,16 @@
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/ShortestPath.hpp"
 
 namespace Slic3r {
+
+Polylines gradual_infill_cut(const Polylines &lines, const ExPolygons &area, bool inside)
+{
+    const Lines    segments = to_lines(lines);
+    const Polygons polygons = to_polygons(area);
+    return chain_lines(inside ? intersection_ln(segments, polygons) : diff_ln(segments, polygons), SCALED_EPSILON);
+}
 
 // Distance of the lines of a sparse infill pattern relative to parallel lines of the same density: the patterns that print
 // lines of two or three directions in a layer have to space them further.
