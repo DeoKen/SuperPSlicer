@@ -277,7 +277,9 @@ slower fan commands within the delay are dropped while speeding up, and fan comm
 blocks without fan commands are looked through, and their moves are never split. SuperSlicer's fan kickstart is not
 ported (Klipper `[fan] kick_start_time` covers it). Fix against SuperSlicer (2026-10-28): when a slow down in between was
 dropped, the fan is already at the new speed, so the increase is not written again (SuperSlicer wrote one duplicate
-`M106` per dropped slow down; 690 of them on a user's 4-part plate).
+`M106` per dropped slow down; 690 of them on a user's 4-part plate). Fix (2026-12-24, torture tests): with arc fitting on, the
+line after an arc was split from the start of the arc, so the nozzle printed to a wrong place and back; `GCodeReader` now
+follows `G2` / `G3` (stock only followed `G0` / `G1`).
 
 **How to test.** `fff_print_tests "[FanMover]"`. Manually: set 2 s, slice a model with overhangs, compare the `M106`
 positions with the delay at 0: the increases come earlier, the extrusion is identical. Minimum time: a part with a
@@ -350,10 +352,11 @@ hole part: PrusaSlicer has no separate inner XY compensation).
 **How it works.** In `PrintObject::slice_volumes()` (`PrintObjectSlice.cpp`), after the XY size and elephant foot
 compensation of each layer: the holes of the whole layer are found, a hole is convex when all its corners are convex
 seen from inside it (0.1 rad tolerance, as SuperSlicer), and the grown hole is cut out of every region (negative value) or
-the ring is added to the region bordering the hole most (positive value). Not applied to multi-material painted objects,
+the ring is added to the region bordering the hole most (positive value). What stands in the hole (a pin in a ring, a part
+printed inside of another one, same object) stays: until 2026-12-24 a negative value cut it out with the hole. Not applied to multi-material painted objects,
 like the XY size compensation.
 
-**How to test.** `fff_print_tests "[HoleCompensation]"`. Manually: a test plate with round holes of a few sizes, print it
+**How to test.** `fff_print_tests "[HoleCompensation]"` (also a tube standing in a tube). Manually: a test plate with round holes of a few sizes, print it
 with 0 and with e.g. -0.05 mm and measure the holes with pins or calipers.
 
 ---
@@ -1999,6 +2002,11 @@ them the layer is left as sliced):
   layer where a slanted hole's mouth in a vertical face closes over can still be trimmed a little (its two horns face
   each other like an arch: 0.4 mm2 in the test). This also left a debossed letter B on the user's
   `CenterSupport_A_B` as sliced (its curves were cut on two layers before).
+  **Closing from both sides** (2026-12-24, torture tests): the material on the other side must come closer too, by a quarter
+  of the slope or more in this layer. An arm leaning towards a wall closes over the gap by itself as it rises, so it was taken
+  for an arch and cut back to a stump (60 degrees), or got a steeper underside (45 degrees); on the user's CaliLantern the
+  outer edges that lean outwards were up to 0.6 mm short at Z 11-17. Now as sliced. Two arms leaning towards each other are
+  an arch. Test: "an arm leaning towards a wall is not an arch".
 - a dome: an enclosed hole of the layer below that the layer narrows all around (3/4 of its edge or more), in a run of
   narrowing layers whose steps grow (largest at least 1.5 x the median, the last step of a run of 3 or more left out).
   A countersink narrows by the same step every layer (a cone), a counterbore or a blind pocket in one step: not domes.

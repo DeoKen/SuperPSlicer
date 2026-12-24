@@ -74,6 +74,59 @@ TEST_CASE("Hole size compensation: concave holes are not changed", "[HoleCompens
     CHECK(a.holes == Approx(stock.holes).margin(0.01));
 }
 
+TEST_CASE("Hole size compensation: a part standing in a hole stays", "[HoleCompensation]") {
+    // Torture tests, 2026-12-24: a negative compensation cut the whole grown hole out, with everything standing in it.
+    // A tube (20 / 16 mm) with a smaller tube (10 / 6 mm) in it, one object.
+    const auto tube = [](double outer, double inner) {
+        const int n = 64;
+        indexed_triangle_set its;
+        for (int i = 0; i < n; ++ i) {
+            const double a = 2. * PI * i / n;
+            for (const double r : { 0.5 * outer, 0.5 * inner })
+                for (const float z : { 0.f, 2.f })
+                    its.vertices.emplace_back(float(r * cos(a)), float(r * sin(a)), z);
+        }
+        for (int i = 0; i < n; ++ i) {
+            // Outer bottom, outer top, inner bottom, inner top; of this corner and the next one.
+            const int a = 4 * i, b = 4 * ((i + 1) % n);
+            for (const auto &t : { Vec3i32(a, b, b + 1), Vec3i32(a, b + 1, a + 1), Vec3i32(a + 2, b + 3, b + 2), Vec3i32(a + 2, a + 3, b + 3),
+                                   Vec3i32(a + 1, b + 1, b + 3), Vec3i32(a + 1, b + 3, a + 3), Vec3i32(a, b + 2, b), Vec3i32(a, a + 2, b + 2) })
+                its.indices.emplace_back(t);
+        }
+        return its;
+    };
+    const auto layer_of = [&tube](const char *compensation) {
+        indexed_triangle_set its = tube(20., 16.);
+        its_merge(its, tube(10., 6.));
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({ { "hole_size_compensation", compensation }, { "hole_size_threshold", "0" } });
+        Print print;
+        Model model;
+        Test::init_print({ TriangleMesh(std::move(its)) }, print, model, config);
+        print.process();
+        const PrintObject &object = *print.objects().front();
+        ExPolygons out = object.layers()[object.layers().size() / 2]->lslices;
+        // The big tube first.
+        std::sort(out.begin(), out.end(), [](const ExPolygon &a, const ExPolygon &b) { return a.contour.area() > b.contour.area(); });
+        return out;
+    };
+    const auto mm2 = [](double area) { return std::abs(area) * SCALING_FACTOR * SCALING_FACTOR; };
+    const ExPolygons stock = layer_of("0");
+    REQUIRE(stock.size() == 2);
+    for (const char *compensation : { "-0.2", "0.2" }) {
+        INFO(compensation);
+        const ExPolygons slices = layer_of(compensation);
+        REQUIRE(slices.size() == 2);
+        for (size_t i = 0; i < 2; ++ i) {
+            REQUIRE(slices[i].holes.size() == 1);
+            // The outlines stay, both holes change by 0.2 mm all around.
+            CHECK(mm2(slices[i].contour.area()) == Approx(mm2(stock[i].contour.area())).epsilon(1e-3));
+            const double d = 2. * std::sqrt(mm2(slices[i].holes.front().area()) / PI);
+            CHECK(d == Approx((i == 0 ? 16. : 6.) - 2. * std::atof(compensation)).margin(0.03));
+        }
+    }
+}
+
 TEST_CASE("Hole size compensation: hole between two regions", "[HoleCompensation]") {
     // A modifier over half of the cube (other perimeter count) makes two regions around the hole: the ring filled by a
     // positive compensation is given to one of them, contour and hole together, so the hole stays open and shrinks.

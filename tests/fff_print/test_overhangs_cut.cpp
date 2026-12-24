@@ -457,6 +457,46 @@ TEST_CASE("Overhangs cut: a chamfer under a box hanging off a wall is not a hole
     CHECK(pocket);
 }
 
+TEST_CASE("Overhangs cut: an arm leaning towards a wall is not an arch, as sliced", "[OverhangsCut]") {
+    // Torture tests, 2026-12-24: the arm closes over the gap to the wall by itself as it rises, so it was taken for an arch and cut
+    // back to a stump. An arch closes from both sides. Arm 8 x 8 mm from the plate, 14 mm high; wall 12 mm behind its end.
+    const auto piece = [](std::initializer_list<Vec3f> pts) { return its_convex_hull(std::vector<Vec3f>(pts)); };
+    const auto lean  = [&piece](float x0, float x1, float x0_top, float x1_top, float z0, float z1) {
+        return piece({ { x0, 0, z0 }, { x1, 0, z0 }, { x1, 8, z0 }, { x0, 8, z0 }, { x0_top, 0, z1 }, { x1_top, 0, z1 }, { x1_top, 8, z1 }, { x0_top, 8, z1 } });
+    };
+    const auto areas = [](const indexed_triangle_set &its, const char *slope) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({ { "layer_height", "0.2" }, { "first_layer_height", "0.2" }, { "nozzle_diameter", "0.4" },
+                                        { "perimeters", "2" }, { "fill_density", "15%" }, { "overhangs_max_slope", slope } });
+        Print print;
+        Model model;
+        Test::init_print({ TriangleMesh(its) }, print, model, config);
+        print.process();
+        std::vector<double> out;
+        for (const Layer *layer : print.objects().front()->layers())
+            out.emplace_back(Slic3r::area(layer->lslices) * SCALING_FACTOR * SCALING_FACTOR);
+        return out;
+    };
+    for (const float dx : { 14.f, 24.25f }) {
+        INFO("arm leaning over by " << dx << " mm in 14 mm");
+        indexed_triangle_set its = lean(-4, 24 + dx, -4, 24 + dx, 0, 1);
+        its_merge(its, lean(0, 8, dx, dx + 8, 0.5f, 14.5f));
+        its_merge(its, lean(20 + dx, 24 + dx, 20 + dx, 24 + dx, 0.5f, 14.5f));
+        const std::vector<double> model = areas(its, "0"), cut = areas(its, "35%");
+        REQUIRE(model.size() == cut.size());
+        for (size_t i = 0; i < model.size(); ++ i) {
+            INFO("layer " << i);
+            CHECK(std::abs(model[i] - cut[i]) < 0.01);
+        }
+    }
+    // Two arms leaning towards each other are an arch: cut.
+    indexed_triangle_set its = lean(-4, 44, -4, 44, 0, 1);
+    its_merge(its, lean(0, 8, 14, 22, 0.5f, 14.5f));
+    its_merge(its, lean(32, 40, 18, 26, 0.5f, 14.5f));
+    const std::vector<double> model = areas(its, "0"), cut = areas(its, "35%");
+    CHECK(cut[cut.size() / 2] < model[model.size() / 2] - 5.);
+}
+
 TEST_CASE("Overhangs cut: a slanted hole is left as sliced", "[OverhangsCut]") {
     // User, 2026-11-21 (ExitModule_+Y): a 6 mm hole rising at about 25 degrees was cut into ragged ends, slivers and a pocket
     // closed by a bridge; only holes close to horizontal are cut. Model: a 50 x 20 x 32 mm block, a 6 mm hole along X rising

@@ -803,8 +803,8 @@ void overhangs_cut_canonical(ExPolygons &expolygons)
 // Where the cut may act (user, 2026-11-16: "overhangs max slope should only apply to holes"; a 45 degree chamfer under a box
 // hanging off a wall was cut, it is a regular overhang). Decided on the model's own slices (`model`, all layers as sliced),
 // per layer the area (a little grown) where the layer may be cut:
-// - horizontal holes and arch tunnels: an overhang of the model (past the slope) whose front, the empty space it grows
-//   into, is a gap of the layer narrower than 2 r (filled by a closing of radius r, r 1..32 mm) that the model closes over
+// - horizontal holes and arch tunnels, which close from both sides: an overhang of the model (past the slope) whose front, the
+//   empty space it grows into, is a gap of the layer narrower than 2 r (filled by a closing of radius r, r 1..32 mm) that the model closes over
 //   within 2 r + 1 mm of height (the gap at least 95 % material in one of the layers above): the gap and the overhang;
 // - domes: an enclosed hole of the layer below that the layer narrows all around (3/4 of its edge or more) and that
 //   narrows faster and faster up its run of narrowing layers (largest step at least 1.5 x the median; the last step of a
@@ -906,6 +906,7 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
         const Polygons   lower_grown = offset(model[i - 1], float(enlargement + scale_(0.01)));
         const ExPolygons pieces      = diff_ex(model[i], offset(model[i - 1], float(enlargement)));
         const Polygons   material    = to_polygons(model[i]);
+        const Polygons   lower_material = to_polygons(model[i - 1]);
         for (const ExPolygon &piece : pieces) {
             if (piece.area() < tiny_area)
                 continue;
@@ -939,6 +940,10 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
                             hit = t;
                     }
                     if (hit <= 0)
+                        continue;
+                    // The other side has to come closer as well, by a quarter of the slope or more: an arm that leans towards a wall
+                    // closes over the gap by itself, that is a regular overhang (it was cut back to a stump).
+                    if (contains(lower_material, Point((from.cast<double>() + normal * (hit + 0.25 * double(enlargement))).cast<coord_t>()), true))
                         continue;
                     const Point  middle((from.cast<double>() + normal * (0.5 * hit)).cast<coord_t>());
                     const double width_mm = unscale<double>(hit);
@@ -2001,7 +2006,16 @@ void PrintObject::slice_volumes()
                     Polygon contour = hole;
                     contour.make_counter_clockwise();
                     if (delta < 0) {
-                        append(grown_holes, offset(contour, float(scale_(-delta))));
+                        Polygons grown = offset(contour, float(scale_(-delta)));
+                        // Not what stands in the hole (a pin in a ring, a part printed inside of another one). Grown a bit: the
+                        // edges of the merged layer don't exactly match the regions'.
+                        ExPolygons inside;
+                        for (const ExPolygon &other : merged)
+                            if (&other != &expoly && ! other.contour.points.empty() && contour.contains(other.contour.points.front()))
+                                inside.emplace_back(other.contour);
+                        if (! inside.empty())
+                            grown = to_polygons(diff_ex(grown, offset(inside, float(4 * SCALED_EPSILON))));
+                        append(grown_holes, std::move(grown));
                     } else if (delta > 0) {
                         // Grown a bit outwards to overlap the slices: with several regions the hole comes from the merged
                         // layer, whose edges don't exactly match the regions' (the ring would stay a separate island).

@@ -62,6 +62,15 @@ TEST_CASE("Fan mover: a fan speed increase starts earlier", "[FanMover]") {
         const std::string out = move("M106 S255\n" + moves_before + "M106 S102\nG1 X40 E1\nM106 S255\nG1 X50 E1\n", 2.f);
         CHECK(out == "M106 S255\n" + moves_before + "G1 X40 E1\nG1 X50 E1\n");
     }
+    SECTION("the line after an arc is split from the end of the arc") {
+        // Torture tests, 2026-12-24: the arc was not followed, the line was split from X20 (at X30: 10 mm past its end and back).
+        const std::string arc = "G1 F600\nG1 X10 Y0 E1\nG1 X20 E1\nG3 X20 Y10 I0 J5 E1\nG1 X10 E1\n";
+        CHECK(move(arc + "M106 S255\nG1 X0 E1\n", 0.5f) ==
+              "G1 F600\nG1 X10 Y0 E1\nG1 X20 E1\nG3 X20 Y10 I0 J5 E1\nG1 X15 E0.5\nM106 S255\nG1 X10 E0.5\nG1 X0 E1\n");
+        const std::string arc2 = "G1 F600\nG1 X10 Y0 E1\nG1 X20 E1\nG2 X40 Y0 I10 J0 E2\nG1 X50 E1\n";
+        CHECK(move(arc2 + "M106 S255\nG1 X60 E1\n", 0.5f) ==
+              "G1 F600\nG1 X10 Y0 E1\nG1 X20 E1\nG2 X40 Y0 I10 J0 E2\nG1 X45 E0.5\nM106 S255\nG1 X50 E0.5\nG1 X60 E1\n");
+    }
     SECTION("the extrusion is unchanged") {
         const std::string in  = moves_before + "M106 S255\nG1 X40 E1\n";
         const auto before = extrusion_and_last_x(in);
