@@ -34,6 +34,7 @@
 #include <boost/log/trivial.hpp>
 
 #include "libslic3r/Print.hpp"
+#include "libslic3r/ForkVersion.hpp"
 #include "libslic3r/Polygon.hpp"
 #include "libslic3r/SLAPrint.hpp"
 #include "libslic3r/PresetBundle.hpp"
@@ -577,7 +578,7 @@ void MainFrame::update_title()
         }
     }
 
-    std::string build_id = SLIC3R_BUILD_ID;
+    std::string build_id = FORK_BUILD_ID;
     if (! wxGetApp().is_editor())
         boost::replace_first(build_id, SLIC3R_APP_NAME, GCODEVIEWER_APP_NAME);
     size_t 		idx_plus = build_id.find('+');

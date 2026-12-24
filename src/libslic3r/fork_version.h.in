@@ -1,0 +1,3 @@
+// Filled in by CMake from version.inc, only for ForkVersion.cpp.
+#define FORK_VERSION_TEXT  "@SLIC3R_VERSION_FULL@"
+#define FORK_BUILD_ID_TEXT "@SLIC3R_BUILD_ID_FULL@"

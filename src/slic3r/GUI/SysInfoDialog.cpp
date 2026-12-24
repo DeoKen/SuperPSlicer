@@ -21,6 +21,7 @@
 #include "MainFrame.hpp"
 #include "wxExtensions.hpp"
 #include "libslic3r/BlacklistedLibraryCheck.hpp"
+#include "libslic3r/ForkVersion.hpp"
 #include "libslic3r/Color.hpp"
 #include "format.hpp"
 
@@ -47,9 +48,9 @@ std::string get_main_info(bool format_as_html)
 
     if (!format_as_html)
         out << b_start << (wxGetApp().is_editor() ? SLIC3R_APP_NAME : GCODEVIEWER_APP_NAME) << b_end << line_end;
-    out << b_start << "Version:   "             << b_end << SLIC3R_VERSION << line_end;
+    out << b_start << "Version:   "             << b_end << FORK_VERSION << line_end;
     
-    std::string build_id = SLIC3R_BUILD_ID;
+    std::string build_id = FORK_BUILD_ID;
     if (! wxGetApp().is_editor())
         boost::replace_first(build_id, SLIC3R_APP_NAME, GCODEVIEWER_APP_NAME);
     out << b_start << "Build:     " << b_end << build_id << line_end;

@@ -11,6 +11,7 @@ project(libslic3r)
 include(PrecompiledHeader)
 
 configure_file(${CMAKE_CURRENT_SOURCE_DIR}/libslic3r_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/libslic3r_version.h @ONLY)
+configure_file(${CMAKE_CURRENT_SOURCE_DIR}/fork_version.h.in ${CMAKE_CURRENT_BINARY_DIR}/fork_version.h @ONLY)
 
 if (MINGW)
     add_compile_options(-Wa,-mbig-obj)
@@ -141,6 +142,8 @@ set(SLIC3R_SOURCES
     Flow.cpp
     Flow.hpp
     format.hpp
+    ForkVersion.cpp
+    ForkVersion.hpp
     Format/3mf.cpp
     Format/3mf.hpp
     Format/AMF.cpp

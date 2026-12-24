@@ -26,6 +26,7 @@
 #include "libslic3r/GCode/ExtrusionProcessor.hpp"
 #include "I18N.hpp"
 #include "GCode.hpp"
+#include "ForkVersion.hpp"
 #include "Exception.hpp"
 #include "ExtrusionEntity.hpp"
 #include "Geometry/ConvexHull.hpp"
@@ -1145,7 +1146,7 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
                 [&print]() { print.throw_if_canceled(); });
 
         // file data
-        binary_data.file_metadata.raw_data.emplace_back("Producer", std::string(SLIC3R_APP_NAME) + " " + std::string(SLIC3R_VERSION));
+        binary_data.file_metadata.raw_data.emplace_back("Producer", std::string(SLIC3R_APP_NAME) + " " + FORK_VERSION);
         binary_data.file_metadata.raw_data.emplace_back("Produced on", Utils::utc_timestamp());
         if (! prepared_by_info.empty())
             binary_data.file_metadata.raw_data.emplace_back("Prepared by", prepared_by_info);

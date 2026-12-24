@@ -11,6 +11,7 @@
 #include <boost/nowide/fstream.hpp>
 
 #include "libslic3r/libslic3r.h"
+#include "libslic3r/ForkVersion.hpp"
 #include "libslic3r/GCodeSettingsImport.hpp"
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/Print.hpp"
@@ -59,6 +60,7 @@ TEST_CASE("G-code settings: round trip of this fork's G-code", "[GCodeSettings]"
     const GCodeSettingsImport imp = import_text(Test::gcode(print));
 
     CHECK(imp.generator == "PrusaSlicer");
+    CHECK(imp.generator_version == SLIC3R_VERSION "+" SLIC3R_APP_NAME "-" + std::string(FORK_VERSION));
     CHECK_FALSE(imp.from_superslicer);
     CHECK(imp.not_imported.empty());
     CHECK(imp.invalid.empty());

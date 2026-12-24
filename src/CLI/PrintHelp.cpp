@@ -5,6 +5,7 @@
 #include <boost/algorithm/string/join.hpp>
 #include <boost/nowide/iostream.hpp>
 
+#include "libslic3r/ForkVersion.hpp"
 #include "CLI.hpp"
 
 namespace Slic3r::CLI {
@@ -123,7 +124,7 @@ static void print_help(const ConfigDef& config_def, bool show_defaults, std::fun
 void print_help(bool include_print_options/* = false*/, PrinterTechnology printer_technology/* = ptAny*/)
 {
     boost::nowide::cout
-        << SLIC3R_BUILD_ID << " " << "based on Slic3r"
+        << FORK_BUILD_ID << " " << "based on Slic3r"
 #ifdef SLIC3R_GUI
         << " (with GUI support)"
 #else /* SLIC3R_GUI */

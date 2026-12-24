@@ -20,6 +20,7 @@
 #include <wx/dirdlg.h>
 
 #include "libslic3r/libslic3r.h"
+#include "libslic3r/ForkVersion.hpp"
 #include "libslic3r/Utils.hpp"
 #include "../Utils/AppUpdater.hpp"
 #include "GUI.hpp"
@@ -430,7 +431,7 @@ MsgDataIncompatible::MsgDataIncompatible(const std::unordered_map<std::string, w
 	text->Wrap(CONTENT_WIDTH * wxGetApp().em_unit());
 	content_sizer->Add(text);
 
-	auto *text2 = new wxStaticText(this, wxID_ANY, wxString::Format(_(L("This %s version: %s")), SLIC3R_APP_NAME, SLIC3R_VERSION));
+	auto *text2 = new wxStaticText(this, wxID_ANY, wxString::Format(_(L("This %s version: %s")), SLIC3R_APP_NAME, FORK_VERSION));
 	text2->Wrap(CONTENT_WIDTH * wxGetApp().em_unit());
 	content_sizer->Add(text2);
 	content_sizer->AddSpacer(VERT_SPACING);

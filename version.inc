@@ -3,7 +3,19 @@
 
 set(SLIC3R_APP_NAME "SuperPSlicer")
 set(SLIC3R_APP_KEY "PrusaSlicer")
+# The version of PrusaSlicer the fork is based on. It is compared with the versions of projects, profiles and updates.
 set(SLIC3R_VERSION "2.9.8")
 set(SLIC3R_BUILD_ID "${SLIC3R_APP_NAME}-${SLIC3R_VERSION}+fork")
-set(SLIC3R_RC_VERSION "2,9,8,0")
-set(SLIC3R_RC_VERSION_DOTS "2.9.8.0")
+
+# The release of the fork, two digits, 01 to 99. Every release zip needs a new number: raise it, then build.
+set(SLIC3R_FORK_RELEASE "01")
+if (NOT SLIC3R_FORK_RELEASE MATCHES "^(0[1-9]|[1-9][0-9])$")
+    message(FATAL_ERROR "SLIC3R_FORK_RELEASE in version.inc needs two digits, 01 to 99, not ${SLIC3R_FORK_RELEASE}")
+endif()
+# The version shown everywhere, see src/libslic3r/ForkVersion.hpp.
+set(SLIC3R_VERSION_FULL "${SLIC3R_VERSION}.${SLIC3R_FORK_RELEASE}")
+set(SLIC3R_BUILD_ID_FULL "${SLIC3R_APP_NAME}-${SLIC3R_VERSION_FULL}+fork")
+# The same in the Windows file properties, as numbers.
+math(EXPR SLIC3R_FORK_RELEASE_NUMBER "${SLIC3R_FORK_RELEASE}")
+set(SLIC3R_RC_VERSION_DOTS "${SLIC3R_VERSION}.${SLIC3R_FORK_RELEASE_NUMBER}")
+string(REPLACE "." "," SLIC3R_RC_VERSION "${SLIC3R_RC_VERSION_DOTS}")
