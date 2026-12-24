@@ -281,7 +281,7 @@ static void apply_overhang_hysteresis(PathsT &supported, PathsT &overhangs, cons
         for (size_t j = 0; j < n; ++ j)
             if (j != self)
                 for (bool last : { false, true })
-                    best = std::min(best, (end_point(j, last) - p).cast<double>().squaredNorm());
+                    best = std::min(best, (end_point(j, last) - p).template cast<double>().squaredNorm());
         return best;
     };
     // Start with a piece whose start is free: an open perimeter starts at its end, which no other piece touches.
@@ -307,7 +307,7 @@ static void apply_overhang_hysteresis(PathsT &supported, PathsT &overhangs, cons
         for (size_t j = 0; j < n; ++ j)
             if (! used[j])
                 for (bool last : { false, true })
-                    if (double d = (end_point(j, last) - exit).cast<double>().squaredNorm(); d < best) {
+                    if (double d = (end_point(j, last) - exit).template cast<double>().squaredNorm(); d < best) {
                         best = d;
                         next = { j, last };
                     }
