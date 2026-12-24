@@ -3,8 +3,13 @@
 */
 #include <catch2/catch_test_macros.hpp>
 
+#include <atomic>
+#include <thread>
+#include <vector>
+
 #include "libslic3r/Point.hpp"
 #include "libslic3r/Polyline.hpp"
+#include "libslic3r/ShortestPath.hpp"
 
 using namespace Slic3r;
 
@@ -135,4 +140,49 @@ SCENARIO("Simplify polyline", "[Polyline]")
             }
         }
     }
+}
+
+TEST_CASE("Single lines are joined to polylines", "[Polyline][ChainLines]") {
+    // 50 wavy lines of 400 pieces, the pieces mixed up and every second one the other way round.
+    Polylines waves;
+    Lines     pieces;
+    for (int i = 0; i < 50; ++ i) {
+        Polyline wave;
+        for (int j = 0; j <= 400; ++ j)
+            wave.points.emplace_back(Point::new_scale(0.5 * j, 4. * i + (j % 4 < 2 ? 0. : 1.) + 0.25 * (j % 2)));
+        waves.emplace_back(std::move(wave));
+    }
+    const size_t num_pieces = waves.size() * 400;
+    for (size_t i = 0; i < num_pieces; ++ i) {
+        // 7919 is prime, so every piece comes once.
+        const size_t   k = i * 7919 % num_pieces;
+        const Points  &points = waves[k / 400].points;
+        Line           piece(points[k % 400], points[k % 400 + 1]);
+        if (i % 2)
+            piece.reverse();
+        pieces.emplace_back(piece);
+    }
+    const auto joined_correctly = [&]() {
+        Polylines joined = chain_lines(pieces, SCALED_EPSILON);
+        for (Polyline &pl : joined)
+            if (pl.first_point().x() > pl.last_point().x())
+                pl.reverse();
+        std::sort(joined.begin(), joined.end(), [](const Polyline &l, const Polyline &r) { return l.first_point().y() < r.first_point().y(); });
+        return joined == waves;
+    };
+    CHECK(joined_correctly());
+
+    // Several threads at the same time, as when slicing: chain_lines() read an entry of its lookup after it was erased, another thread could have
+    // its memory by then.
+    std::atomic<int>         wrong { 0 };
+    std::vector<std::thread> threads;
+    for (int i = 0; i < 8; ++ i)
+        threads.emplace_back([&]() {
+            for (int n = 0; n < 10; ++ n)
+                if (! joined_correctly())
+                    ++ wrong;
+        });
+    for (std::thread &thread : threads)
+        thread.join();
+    CHECK(wrong == 0);
 }

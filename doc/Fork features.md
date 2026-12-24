@@ -1761,12 +1761,16 @@ PrusaSlicer 2.9.6 bugs found while testing (2026-10-23, 2026-10-27):
   previous `Print::apply()`, so a single one had none (the GUI applies more than once), and after changing the filament of an
   object the old filament's was used. `Print::apply()` now applies again when it changed.
 - **Command line crashes** (2026-12-22): `--merge` without `--dont-arrange`, and exporting objects whose paths collide.
+- **Joining lines could crash** (2026-12-24). `chain_lines()` (`ShortestPath.cpp`) read an entry of its lookup after erasing it; when
+  several threads are slicing, that memory can belong to another one by then. PrusaSlicer 2.9.8 itself does not call it any more, but
+  the steps of the gradual infill (section 52) and "Outline tiles" (section 48) do. It also kept the distance of its first call for all others.
 
 Output: the settings block of G-code from the default config now has `cooling_slowdown_logic = uniform_cooling` instead
 of an empty value (a comment, the moves are unchanged). The golden test treats that line as equal to stock's empty one.
 
 **How to test.** `libslic3r_tests "[Config]"`: "Typed enum vector serializes every value", "normalize_fdm without
 nozzle_diameter". Manually: `superpslicer-console --export-gcode --load "<print preset>.ini" model.stl` no longer crashes.
+`libslic3r_tests "[ChainLines]"`: mixed up pieces of lines are joined, also by several threads at the same time.
 `fff_print_tests "[Reslice]"`: changes every setting of the fork (and the stock ones above) on a sliced print and compares with
 a new slice, slices the same model 30 times, object labels, shrinkage, export with a collision. Other settings:
 `set RESLICE_KEYS=key1,key2` then `fff_print_tests "[.Reslice]"`. **Add every new setting to `fork_keys` in

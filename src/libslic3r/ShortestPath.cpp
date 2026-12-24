@@ -2079,7 +2079,7 @@ Polylines chain_lines(const std::vector<Line> &lines, const double point_distanc
 
     // Chain the lines.
     std::vector<char> line_consumed(lines.size(), false);
-    static const double point_distance_epsilon2 = point_distance_epsilon * point_distance_epsilon;
+    const double point_distance_epsilon2 = point_distance_epsilon * point_distance_epsilon;
     Polylines out;
     for (const Line &seed : lines)
         if (! line_consumed[&seed - lines.data()]) {
@@ -2089,17 +2089,19 @@ Polylines chain_lines(const std::vector<Line> &lines, const double point_distanc
             Polyline pl { seed.a, seed.b };
             for (size_t round = 0; round < 2; ++ round) {
                 for (;;) {
-                    auto [line_end, dist2] = closest_end_point_lookup.find(pl.last_point());
-                    if (line_end == nullptr || dist2 >= point_distance_epsilon2)
+                    auto [found, dist2] = closest_end_point_lookup.find(pl.last_point());
+                    if (found == nullptr || dist2 >= point_distance_epsilon2)
                         // Cannot extent in this direction.
                         break;
+                    // A copy, because erasing the entry of the lookup frees what was found.
+                    const LineEnd line_end = *found;
                     // Average the last point.
-                    pl.points.back() = (0.5 * (pl.points.back().cast<double>() + line_end->point().cast<double>())).cast<coord_t>();
+                    pl.points.back() = (0.5 * (pl.points.back().cast<double>() + line_end.point().cast<double>())).cast<coord_t>();
                     // and extend with the new line segment.
-                    pl.points.emplace_back(line_end->other_point());
-                    closest_end_point_lookup.erase(*line_end);
-                    closest_end_point_lookup.erase(line_end->other_end());
-                    line_consumed[line_end->line - lines.data()] = true;
+                    pl.points.emplace_back(line_end.other_point());
+                    closest_end_point_lookup.erase(line_end);
+                    closest_end_point_lookup.erase(line_end.other_end());
+                    line_consumed[line_end.line - lines.data()] = true;
                 }
                 // reverse and try the oter direction.
                 pl.reverse();
