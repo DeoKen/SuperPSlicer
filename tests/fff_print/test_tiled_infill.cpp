@@ -1,10 +1,12 @@
 #include <catch2/catch_test_macros.hpp>
 
+#include <algorithm>
 #include <cmath>
 #include <cstdlib>
 #include <fstream>
 #include <map>
 #include <memory>
+#include <numeric>
 #include <sstream>
 #include <string>
 #include <vector>
@@ -21,7 +23,7 @@
 using namespace Slic3r;
 using namespace Slic3r::Test;
 
-// Solid infill in tiles: basketweave, herringbone, tumblingblocks, sunburst, voronoi.
+// Solid infill in tiles: basketweave, herringbone, tumblingblocks, sunburst, voronoi, fishscales, penrose. And the Fermat spiral.
 
 namespace {
 
@@ -29,7 +31,7 @@ constexpr double line_spacing = 0.45;
 
 const std::vector<std::pair<std::string, InfillPattern>> patterns {
     { "basketweave", ipBasketWeave }, { "herringbone", ipHerringbone }, { "tumblingblocks", ipTumblingBlocks },
-    { "sunburst", ipSunburst }, { "voronoi", ipVoronoi }, { "fishscales", ipFishScales }
+    { "sunburst", ipSunburst }, { "voronoi", ipVoronoi }, { "fishscales", ipFishScales }, { "penrose", ipPenrose }
 };
 
 ExPolygon rectangle(double x, double y, double w, double h)
@@ -102,7 +104,116 @@ Filled fill(InfillPattern pattern, const ExPolygon &expolygon, double tile_size,
     return out;
 }
 
+// Lines of 0.2 mm layers, with or without the outline of the tiles.
+Filled fill_tiles(InfillPattern pattern, const ExPolygon &expolygon, double tile_size, bool outline, double layer_height = 0.2)
+{
+    FillTiled filler(pattern);
+    filler.set_bounding_box(BoundingBox(Point::new_scale(-40., -40.), Point::new_scale(40., 40.)));
+    filler.angle           = 0.f;
+    filler.spacing         = line_spacing;
+    filler.layer_id        = 0;
+    filler.link_max_length = coord_t(scale_(3. * line_spacing));
+    filler.tile_size       = tile_size;
+    filler.outline         = outline;
+    FillParams params;
+    params.density      = 1.f;
+    params.dont_adjust  = false;
+    params.layer_height = float(layer_height);
+    Surface surface(stTop, expolygon);
+    Filled out;
+    out.polylines = filler.fill_surface(&surface, params);
+    out.spacings  = *filler.polyline_spacings();
+    return out;
+}
+
 double mm2(double scaled_area) { return scaled_area * SCALING_FACTOR * SCALING_FACTOR; }
+
+// Line printed in one go. Its pieces of different width each start where the last one ends.
+struct JoinedLine {
+    Points   points;
+    // mm
+    double   length { 0. };
+    // Printed, mm2
+    double   printed { 0. };
+    // Of its pieces, each narrower than printed by a tenth.
+    Polygons covered;
+
+    // Turns to one side and back within a line spacing or so, as where a line crosses over to the loop next to it.
+    size_t jogs() const
+    {
+        size_t out = 0;
+        double at = 0., last_at = -1.;
+        int    last_side = 0;
+        this->for_each_turn([&](double length, double angle) {
+            at += length;
+            if (std::abs(angle) < 0.7)
+                return;
+            const int side = angle > 0. ? 1 : -1;
+            if (side == - last_side && at - last_at > 0.5 * line_spacing && at - last_at < 1.6 * line_spacing) {
+                ++ out;
+                last_side = 0;
+            } else
+                last_side = side;
+            last_at = at;
+        });
+        return out;
+    }
+    size_t corners() const
+    {
+        size_t out = 0;
+        this->for_each_turn([&out](double, double angle) { out += std::abs(angle) > 0.5; });
+        return out;
+    }
+
+private:
+    // Length of the line (mm) before and angle of the turn at each of the points.
+    template<typename Fn> void for_each_turn(const Fn &fn) const
+    {
+        for (size_t i = 1; i + 1 < points.size(); ++ i) {
+            const Vec2d a = (points[i] - points[i - 1]).cast<double>();
+            const Vec2d b = (points[i + 1] - points[i]).cast<double>();
+            fn(unscaled<double>(a.norm()), std::atan2(cross2(a, b), a.dot(b)));
+        }
+    }
+};
+
+std::vector<JoinedLine> joined_lines(const Filled &filled)
+{
+    std::vector<JoinedLine> out;
+    for (size_t i = 0; i < filled.polylines.size(); ++ i) {
+        const Polyline &piece = filled.polylines[i];
+        if (out.empty() || out.back().points.back() != piece.first_point())
+            out.emplace_back();
+        JoinedLine  &line   = out.back();
+        const double length = unscaled<double>(piece.length());
+        line.points.insert(line.points.end(), piece.points.begin() + (line.points.empty() ? 0 : 1), piece.points.end());
+        line.length  += length;
+        line.printed += length * filled.spacings[i];
+        append(line.covered, offset(piece, float(scale_(0.45 * filled.spacings[i]))));
+    }
+    return out;
+}
+
+const JoinedLine& longest_line(const std::vector<JoinedLine> &lines)
+{
+    return *std::max_element(lines.begin(), lines.end(), [](const JoinedLine &l, const JoinedLine &r) { return l.length < r.length; });
+}
+
+double total_length(const std::vector<JoinedLine> &lines)
+{
+    return std::accumulate(lines.begin(), lines.end(), 0., [](double sum, const JoinedLine &line) { return sum + line.length; });
+}
+
+// With inner corners, splitting in two or without corners.
+std::vector<std::pair<std::string, ExPolygon>> more_shapes()
+{
+    return {
+        { "L", ExPolygon(Polygon::new_scale({ { -20., -20. }, { 20., -20. }, { 20., -5. }, { 0., -5. }, { 0., 25. }, { -20., 25. } })) },
+        { "dumbbell", ExPolygon(Polygon::new_scale({ { -30., -12. }, { -8., -12. }, { -8., -4. }, { 8., -4. }, { 8., -12. }, { 30., -12. },
+                                                     { 30., 12. }, { 8., 12. }, { 8., 4. }, { -8., 4. }, { -8., 12. }, { -30., 12. } })) },
+        { "circle", circle(20., 180) }
+    };
+}
 
 } // namespace
 
@@ -125,6 +236,78 @@ TEST_CASE("Tiled infill: the tiles cover the plane once", "[TiledInfill]") {
                 // No overlaps.
                 CHECK(std::abs(sum / expected - 1.) < 1e-4);
             }
+}
+
+TEST_CASE("Tiled infill: the tiles don't depend on the size of the surface", "[TiledInfill]") {
+    // Else they would not line up between the layers.
+    const Point       center = Point::new_scale(3., -2.);
+    const BoundingBox small_box(Point::new_scale(-12., -9.), Point::new_scale(14., 11.));
+    for (const auto &[name, pattern] : patterns)
+        for (double tile_size : { 5., 12. }) {
+            const std::vector<FillTiled::Tile> small_tiles = FillTiled::make_tiles(pattern, tile_size, line_spacing, small_box, center, 0.7);
+            for (double size : { 30., 50., 90., 160., 350. }) {
+                const BoundingBox large_box(Point::new_scale(-0.4 * size, -0.5 * size), Point::new_scale(0.5 * size, 0.6 * size));
+                const std::vector<FillTiled::Tile> large_tiles = FillTiled::make_tiles(pattern, tile_size, line_spacing, large_box, center, 0.7);
+                // Filled the same way, mm2.
+                double same = 0.;
+                for (const FillTiled::Tile &tile : small_tiles) {
+                    const Polygons    inside      = intersection(Polygons{ tile.polygon }, Polygons{ small_box.polygon() });
+                    const BoundingBox inside_bbox = get_extents(inside);
+                    for (const FillTiled::Tile &other : large_tiles)
+                        if (other.angle == tile.angle && other.arcs == tile.arcs && other.center == tile.center && get_extents(other.polygon).overlap(inside_bbox))
+                            same += mm2(area(intersection(inside, Polygons{ other.polygon })));
+                }
+                INFO(name << " " << tile_size << " mm, surface of " << size << " mm: " << same << " mm2 the same");
+                CHECK(std::abs(same / mm2(area(Polygons{ small_box.polygon() })) - 1.) < 1e-4);
+            }
+        }
+}
+
+TEST_CASE("Tiled infill: Penrose diamonds", "[TiledInfill]") {
+    const double golden    = 0.5 * (1. + std::sqrt(5.));
+    const double tile_size = 12.;
+    const double side      = tile_size / golden;
+    struct Diamond { Vec2d center; double angle; };
+    // By the middle of their sides, in 0.01 mm.
+    std::map<std::pair<int, int>, std::vector<Diamond>> by_side;
+    size_t wide = 0, narrow = 0;
+    std::map<int, size_t> directions;
+    for (const FillTiled::Tile &tile : FillTiled::make_tiles(ipPenrose, tile_size, line_spacing, BoundingBox(Point::new_scale(-100., -100.), Point::new_scale(100., 100.)), Point(0, 0), 0.)) {
+        REQUIRE(tile.polygon.size() == 4);
+        std::vector<Vec2d> p;
+        for (const Point &point : tile.polygon.points)
+            p.emplace_back(unscaled<double>(point));
+        for (int i = 0; i < 4; ++ i) {
+            CHECK(std::abs((p[(i + 1) % 4] - p[i]).norm() - side) < 1e-4);
+            const Vec2d middle = 0.5 * (p[(i + 1) % 4] + p[i]);
+            by_side[{ int(std::lround(100. * middle.x())), int(std::lround(100. * middle.y())) }].push_back({ 0.25 * (p[0] + p[1] + p[2] + p[3]), tile.angle });
+        }
+        const Vec2d  d0       = p[2] - p[0];
+        const Vec2d  d1       = p[3] - p[1];
+        const Vec2d  diagonal = d0.norm() > d1.norm() ? d0 : d1;
+        // The tile size is the length of the wide ones.
+        const bool   is_wide  = std::abs(diagonal.norm() - tile_size) < 1e-4;
+        CHECK((is_wide || std::abs(diagonal.norm() - 2. * side * std::cos(0.1 * M_PI)) < 1e-4));
+        ++ (is_wide ? wide : narrow);
+        // The lines run across the diamond.
+        CHECK(std::abs(diagonal.normalized().dot(Vec2d(std::cos(tile.angle), std::sin(tile.angle)))) < 1e-4);
+        ++ directions[int(std::lround(tile.angle * 180. / M_PI))];
+    }
+    INFO(wide << " wide, " << narrow << " narrow");
+    CHECK(std::abs(double(wide) / double(narrow) - golden) < 0.05);
+    CHECK(directions.size() == 10);
+    for (int degrees = 0; degrees < 180; degrees += 18)
+        CHECK(directions[degrees] > (wide + narrow) / 20);
+    // Neighbors never have the same direction.
+    size_t pairs = 0;
+    for (const auto &[position, diamonds] : by_side) {
+        CHECK(diamonds.size() <= 2);
+        if (diamonds.size() == 2) {
+            ++ pairs;
+            CHECK(std::abs(std::remainder(diamonds[0].angle - diamonds[1].angle, M_PI)) > 0.3);
+        }
+    }
+    CHECK(pairs > 1000);
 }
 
 TEST_CASE("Tiled infill: filled as completely as monotonic", "[TiledInfill]") {
@@ -169,12 +352,109 @@ TEST_CASE("Tiled infill: filled as completely as monotonic", "[TiledInfill]") {
                 }
                 REQUIRE(tiled.polylines.size() == tiled.spacings.size());
                 CHECK(std::abs(printed - mono_printed) < 0.03);
-                CHECK(uncovered < mono_uncovered + 0.03);
+                // Small diamonds have the most borders.
+                CHECK(uncovered < mono_uncovered + (pattern == ipPenrose && tile_size < 10. ? 0.05 : 0.03));
                 CHECK(outside < 0.5);
                 // Lines at a few degrees to a border leave thin triangles up to 1.3 mm2, a missing line of 5 mm about 2 mm2.
                 CHECK(largest_gap < 1.5);
                 for (coordf_t s : tiled.spacings)
                     CHECK((s > 0.79 * line_spacing && s < 1.21 * line_spacing));
+            }
+    }
+}
+
+TEST_CASE("Tiled infill: the outline closes the gaps between the tiles", "[TiledInfill]") {
+    constexpr double layer_height = 0.2;
+    // Lines are wider than their spacing, as in the preview.
+    const double     extra_width  = layer_height * (1. - 0.25 * M_PI);
+    struct Gaps { size_t count { 0 }; double total { 0. }, largest { 0. }; };
+    for (const auto &[shape_name, shape] : shapes()) {
+        const double     shape_area = mm2(shape.area());
+        // Not at the outline of the surface, where the lines overlap the perimeters.
+        const ExPolygons inside     = offset_ex(shape, - float(scale_(1.5 * line_spacing)));
+        for (const auto &[name, pattern] : patterns)
+            for (double tile_size : { 5., 12. }) {
+                const auto gaps = [&](const Filled &filled) {
+                    Polygons covered;
+                    for (size_t i = 0; i < filled.polylines.size(); ++ i)
+                        append(covered, offset(filled.polylines[i], float(scale_(0.5 * (filled.spacings[i] + extra_width))), ClipperLib::jtRound, scale_(0.005), ClipperLib::etOpenRound));
+                    Gaps out;
+                    for (const ExPolygon &gap : diff_ex(inside, union_(covered)))
+                        // Visible ones.
+                        if (const double a = mm2(gap.area()); a > 0.001) {
+                            ++ out.count;
+                            out.total  += a;
+                            out.largest = std::max(out.largest, a);
+                        }
+                    return out;
+                };
+                const Filled plain         = fill_tiles(pattern, shape, tile_size, false, layer_height);
+                const Filled outlined      = fill_tiles(pattern, shape, tile_size, true, layer_height);
+                const Gaps   gaps_plain    = gaps(plain);
+                const Gaps   gaps_outlined = gaps(outlined);
+                const double more          = (outlined.printed() - plain.printed()) / shape_area;
+                INFO(shape_name << " " << name << " " << tile_size << " mm: gaps " << gaps_plain.count << " -> " << gaps_outlined.count << ", " << gaps_plain.total << " -> "
+                     << gaps_outlined.total << " mm2, largest " << gaps_plain.largest << " -> " << gaps_outlined.largest << " mm2, plastic + " << 100. * more << " %");
+                if (std::getenv("PS_TILED_REPORT"))
+                    WARN("report");
+                REQUIRE(outlined.polylines.size() == outlined.spacings.size());
+                // Tiles of 5 mm are only 11 lines wide, the shards among them even less.
+                const bool small_tiles = tile_size < 10.;
+                CHECK(gaps_outlined.total < 0.5 * gaps_plain.total);
+                CHECK(gaps_outlined.largest < (small_tiles ? 0.4 : 0.2));
+                // Squares and planks: nothing left.
+                if (tile_size == 12. && shape_name == "rectangle" && (pattern == ipBasketWeave || pattern == ipHerringbone))
+                    CHECK(gaps_outlined.count == 0);
+                // The diamonds are smaller than the other tiles at the same setting: more outline.
+                CHECK(more < (small_tiles ? 0.08 : 0.04) * (pattern == ipPenrose ? 2.1 : 1.));
+                // Lines start in the tips of the diamonds, several of them meet at a point.
+                if (pattern == ipPenrose)
+                    CHECK(gaps_plain.largest < 0.5);
+                CHECK(mm2(area(diff(outlined.covered(), offset(shape, float(scale_(0.5 * line_spacing)))))) < 0.5);
+                CHECK(fill_tiles(pattern, shape, tile_size, true, layer_height).polylines == outlined.polylines);
+            }
+    }
+}
+
+TEST_CASE("Tiled infill: the outline follows the borders of the tiles", "[TiledInfill]") {
+    for (const auto &[name, pattern] : patterns) {
+        if (pattern == ipFishScales)
+            // The arcs of the lines and of the borders are rounded differently.
+            continue;
+        for (double tile_size : { 5., 12. })
+            for (const auto &[shape_name, shape] : shapes()) {
+                Lines borders;
+                for (const FillTiled::Tile &tile : FillTiled::make_tiles(pattern, tile_size, line_spacing, get_extents(shape), Point(0, 0), 0.))
+                    append(borders, tile.polygon.lines());
+                // Up to rounding.
+                const auto on_border = [&borders](const Point &p) {
+                    return std::any_of(borders.begin(), borders.end(), [&p](const Line &line) { return line.distance_to(p) < scale_(0.001); });
+                };
+                // The edge of the surface cuts off strips and corners of the tiles, which are given to their neighbors.
+                const ExPolygons inside = offset_ex(shape, - float(scale_(8.)));
+                double length = 0., beside = 0., beside_inside = 0., longest = 0.;
+                const Filled filled = fill_tiles(pattern, shape, tile_size, true);
+                for (size_t i = 0; i < filled.polylines.size(); ++ i)
+                    // The lines of the tiles have a fitted spacing and don't touch the borders.
+                    if (const Points &points = filled.polylines[i].points; filled.spacings[i] == line_spacing && std::any_of(points.begin(), points.end(), on_border))
+                        for (const Line &segment : filled.polylines[i].lines()) {
+                            length += unscaled<double>(segment.length());
+                            if (! on_border(segment.midpoint())) {
+                                beside += unscaled<double>(segment.length());
+                                longest = std::max(longest, unscaled<double>(segment.length()));
+                                if (std::any_of(inside.begin(), inside.end(), [&segment](const ExPolygon &ex) { return ex.contains(segment.midpoint()); }))
+                                    beside_inside += unscaled<double>(segment.length());
+                            }
+                        }
+                INFO(shape_name << " " << name << " " << tile_size << " mm: outline of " << length << " mm, " << beside << " mm beside the borders, "
+                     << beside_inside << " mm of it away from the edge, the longest piece " << longest << " mm");
+                CHECK(length > 100.);
+                // Short new borders where a strip is divided between several neighbors.
+                CHECK(beside < 0.015 * length);
+                CHECK(longest < 2.);
+                // Some shards have parts too narrow for their lines.
+                if (pattern != ipVoronoi)
+                    CHECK(beside_inside == 0.);
             }
     }
 }
@@ -185,15 +465,15 @@ TEST_CASE("Fermat spiral infill", "[FermatSpiral]") {
         const Filled  spiral     = fill(ipFermatSpiral, shape, 0.);
         const Polygons covered   = spiral.covered();
         const ExPolygons wide    = opening_ex(diff_ex(to_polygons(shape), covered), float(scale_(0.25 * line_spacing)));
-        double largest_gap = 0., spiral_length = 0., total = 0.;
+        double largest_gap = 0.;
         for (const ExPolygon &gap : wide)
             largest_gap = std::max(largest_gap, mm2(gap.area()));
-        for (const Polyline &polyline : spiral.polylines) {
-            total += polyline.length();
-            spiral_length = std::max(spiral_length, polyline.length());
-        }
-        INFO(shape_name << ": printed " << spiral.printed() / shape_area << ", largest gap " << largest_gap << " mm2, longest line " << spiral_length / total
-             << " of the total, " << spiral.polylines.size() << " lines");
+        REQUIRE(spiral.polylines.size() == spiral.spacings.size());
+        const std::vector<JoinedLine> lines   = joined_lines(spiral);
+        const JoinedLine             &longest = longest_line(lines);
+        const double                  total   = total_length(lines);
+        INFO(shape_name << ": printed " << spiral.printed() / shape_area << ", largest gap " << largest_gap << " mm2, longest line " << longest.length / total
+             << " of the total, " << lines.size() << " lines of " << spiral.polylines.size() << " pieces, on its own " << mm2(area(union_(longest.covered))) / longest.printed);
         if (std::getenv("PS_TILED_REPORT"))
             WARN("report");
         if (const char *dir = std::getenv("PS_TILED_DUMP")) {
@@ -205,20 +485,18 @@ TEST_CASE("Fermat spiral infill", "[FermatSpiral]") {
                 file << "\n";
             }
         }
-        REQUIRE(spiral.polylines.size() == spiral.spacings.size());
         CHECK(std::abs(spiral.printed() / shape_area - 1.) < 0.03);
         CHECK(largest_gap < 1.5);
         CHECK(mm2(area(diff(covered, offset(shape, float(scale_(0.25 * line_spacing)))))) < 0.5);
         // A ring may take one spiral from outside and one around the hole.
-        CHECK(spiral_length / total > (shape.holes.empty() ? 0.9 : 0.45));
+        CHECK(longest.length / total > (shape.holes.empty() ? 0.9 : 0.45));
         if (shape.holes.empty()) {
             // The line winds in over half of the loops and out over the others, it doesn't turn back after every loop.
             const Vec2d middle = shape.contour.centroid().cast<double>();
-            const Polyline &line = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
             double angle = 0., angle_max = 0.;
-            for (size_t i = 1; i < line.points.size(); ++ i) {
-                const Vec2d a = line.points[i - 1].cast<double>() - middle;
-                const Vec2d b = line.points[i].cast<double>() - middle;
+            for (size_t i = 1; i < longest.points.size(); ++ i) {
+                const Vec2d a = longest.points[i - 1].cast<double>() - middle;
+                const Vec2d b = longest.points[i].cast<double>() - middle;
                 angle += std::atan2(cross2(a, b), a.dot(b));
                 angle_max = std::max(angle_max, std::abs(angle));
             }
@@ -228,61 +506,43 @@ TEST_CASE("Fermat spiral infill", "[FermatSpiral]") {
             CHECK(angle_max / (2. * M_PI) > 0.4 * loops);
         }
         // The spiral doesn't cross itself.
-        const Polyline &longest = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
-        const double expected = longest.length() * scale_(spiral.spacings[&longest - spiral.polylines.data()]);
-        CHECK(area(offset(longest, float(scale_(0.45 * line_spacing)))) > 0.87 * expected);
+        CHECK(mm2(area(union_(longest.covered))) > 0.87 * longest.printed);
     }
 }
 
-TEST_CASE("Fermat spiral infill: the crossings between the loops follow a crease", "[FermatSpiral]") {
-    for (const auto &[shape_name, shape] : shapes()) {
-        if (shape.contour.size() != 4)
-            continue;
-        const Filled    spiral  = fill(ipFermatSpiral, shape, 0.);
-        const Polyline &longest = *std::max_element(spiral.polylines.begin(), spiral.polylines.end(), [](const Polyline &l, const Polyline &r) { return l.length() < r.length(); });
-        size_t crossings = 0, away = 0;
-        double farthest = 0.;
-        for (const Line &line : longest.lines()) {
-            // The long sides of the loops are longer, the middle is made of short lines only.
-            if (unscaled<double>(line.length()) > 1.5 * line_spacing)
-                continue;
-            std::vector<double> sides;
-            for (const Line &side : shape.contour.lines())
-                sides.emplace_back(unscaled<double>(side.distance_to(line.midpoint())));
-            std::sort(sides.begin(), sides.end());
-            ++ crossings;
-            farthest = std::max(farthest, sides[1] - sides[0]);
-            if (sides[1] - sides[0] > 3. * line_spacing)
-                ++ away;
-        }
-        const Vec2d  size  = unscaled<double>(get_extents(shape).size());
-        const double loops = 0.5 * std::min(size.x(), size.y()) / line_spacing;
-        INFO(shape_name << ": " << crossings << " crossings, " << away << " away from the creases, farthest " << farthest << " mm, loops " << loops);
-        CHECK(crossings > loops);
-        CHECK(away <= 4);
+TEST_CASE("Fermat spiral infill: no visible crossings between the loops", "[FermatSpiral]") {
+    // The lines change from loop to loop at corners, on round surfaces gradually along a bend.
+    std::vector<std::pair<std::string, ExPolygon>> outlines = shapes();
+    append(outlines, more_shapes());
+    // The corners aren't all 90 degrees: a triangle and a hexagon.
+    outlines.emplace_back("triangle", circle(20., 3));
+    outlines.emplace_back("hexagon", circle(20., 6));
+    for (const auto &[name, shape] : outlines) {
+        const std::vector<JoinedLine> lines = joined_lines(fill(ipFermatSpiral, shape, 0.));
+        size_t                        jogs  = 0;
+        for (const JoinedLine &line : lines)
+            jogs += line.jogs();
+        const size_t corners = longest_line(lines).corners();
+        INFO(name << ": " << jogs << " jogs, " << corners << " corners in the longest line");
+        // In the middle there may be some.
+        CHECK(jogs <= 4);
+        if (name == "circle" || name == "ring")
+            CHECK(corners <= 6);
     }
 }
 
 TEST_CASE("Fermat spiral infill: outlines with inner corners, splitting in two or without corners", "[FermatSpiral]") {
-    const std::vector<std::pair<std::string, ExPolygon>> outlines {
-        { "L", ExPolygon(Polygon::new_scale({ { -20., -20. }, { 20., -20. }, { 20., -5. }, { 0., -5. }, { 0., 25. }, { -20., 25. } })) },
-        { "dumbbell", ExPolygon(Polygon::new_scale({ { -30., -12. }, { -8., -12. }, { -8., -4. }, { 8., -4. }, { 8., -12. }, { 30., -12. },
-                                                     { 30., 12. }, { 8., 12. }, { 8., 4. }, { -8., 4. }, { -8., 12. }, { -30., 12. } })) },
-        { "circle", circle(20., 180) }
-    };
-    for (const auto &[name, shape] : outlines) {
-        const Filled spiral  = fill(ipFermatSpiral, shape, 0.);
-        double       longest = 0., total = 0., largest_gap = 0.;
-        for (const Polyline &polyline : spiral.polylines) {
-            longest = std::max(longest, polyline.length());
-            total += polyline.length();
-        }
+    for (const auto &[name, shape] : more_shapes()) {
+        const Filled                  spiral  = fill(ipFermatSpiral, shape, 0.);
+        const std::vector<JoinedLine> lines   = joined_lines(spiral);
+        const double                  longest = longest_line(lines).length / total_length(lines);
+        double                        largest_gap = 0.;
         for (const ExPolygon &gap : opening_ex(diff_ex(to_polygons(shape), spiral.covered()), float(scale_(0.25 * line_spacing))))
             largest_gap = std::max(largest_gap, mm2(gap.area()));
-        INFO(name << ": printed " << spiral.printed() / mm2(shape.area()) << ", largest gap " << largest_gap << " mm2, longest line " << longest / total);
+        INFO(name << ": printed " << spiral.printed() / mm2(shape.area()) << ", largest gap " << largest_gap << " mm2, longest line " << longest);
         CHECK(std::abs(spiral.printed() / mm2(shape.area()) - 1.) < 0.03);
         CHECK(largest_gap < 1.5);
-        CHECK(longest / total > 0.9);
+        CHECK(longest > 0.9);
         CHECK(fill(ipFermatSpiral, shape, 0.).polylines == spiral.polylines);
     }
 }
@@ -404,9 +664,19 @@ TEST_CASE("Tiled infill: G-code", "[TiledInfill]") {
         }
         CHECK(! directions(Test::slice({ TestMesh::cube_20x20x20 }, config("fermatspiral", "fermatspiral")), "Top solid infill").empty());
     }
-    SECTION("The tile size is ignored by other patterns") {
+    SECTION("Outline") {
+        // Along the borders of the squares, also where the lines of both squares end.
+        DynamicPrintConfig outlined = config("basketweave", "monotonic");
+        const auto         plain    = directions(Test::slice({ TestMesh::cube_20x20x20 }, outlined), "Top solid infill", 4.5);
+        outlined.set_deserialize_strict({ { "solid_infill_tile_outline", "1" } });
+        const std::string  gcode    = Test::slice({ TestMesh::cube_20x20x20 }, outlined);
+        CHECK(directions(gcode, "Top solid infill", 4.5) != plain);
+        // The internal solid infill doesn't change.
+        CHECK(directions(gcode, "Solid infill") == directions(stock, "Solid infill"));
+    }
+    SECTION("The tile size and outline are ignored by other patterns") {
         DynamicPrintConfig other = config("monotonic", "monotonic");
-        other.set_deserialize_strict({ { "solid_infill_tile_size", "30" } });
+        other.set_deserialize_strict({ { "solid_infill_tile_size", "30" }, { "solid_infill_tile_outline", "1" } });
         CHECK(directions(Test::slice({ TestMesh::cube_20x20x20 }, other), "Top solid infill") == directions(stock, "Top solid infill"));
     }
 }

@@ -333,7 +333,8 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config)
     for (auto el : { "top_fill_pattern", "bottom_fill_pattern", "infill_first", "solid_infill_extruder",
                     "solid_infill_extrusion_width", "solid_infill_speed", "solid_infill_direction", "rotate_solid_infill_direction" })
         toggle_field(el, has_solid_infill);
-    toggle_field("solid_infill_tile_size",
+    for (auto el : { "solid_infill_tile_size", "solid_infill_tile_outline" })
+        toggle_field(el,
         (has_top_solid_infill    && is_tiled_infill(config->option<ConfigOptionEnum<InfillPattern>>("top_fill_pattern")->value)) ||
         (has_bottom_solid_infill && is_tiled_infill(config->option<ConfigOptionEnum<InfillPattern>>("bottom_fill_pattern")->value)));
     toggle_field("small_area_infill_flow_compensation", has_solid_infill);

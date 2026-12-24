@@ -76,7 +76,8 @@ Fill* Fill::new_from_type(const InfillPattern type)
     case ipTumblingBlocks:
     case ipSunburst:
     case ipVoronoi:
-    case ipFishScales:          return new FillTiled(type);
+    case ipFishScales:
+    case ipPenrose:             return new FillTiled(type);
     case ipFermatSpiral:        return new FillFermatSpiral();
     case ipArches:              return new FillArches();
     default: throw Slic3r::InvalidArgument("unknown type");

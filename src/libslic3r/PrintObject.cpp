@@ -883,6 +883,7 @@ bool PrintObject::invalidate_state_by_config_options(
                opt_key == "top_fill_pattern"
             || opt_key == "bottom_fill_pattern"
             || opt_key == "solid_infill_tile_size"
+            || opt_key == "solid_infill_tile_outline"
             || opt_key == "external_fill_link_max_length"
             || opt_key == "solid_infill_direction"
             || opt_key == "rotate_solid_infill_direction"

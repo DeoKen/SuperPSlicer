@@ -108,7 +108,7 @@ enum InfillPattern : int {
     ipEnsuring,
     ipZigZag,
     // Fork: solid infill in tiles, see FillTiled.
-    ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi, ipFishScales,
+    ipBasketWeave, ipHerringbone, ipTumblingBlocks, ipSunburst, ipVoronoi, ipFishScales, ipPenrose,
     // Fork: see FillFermatSpiral.
     ipFermatSpiral,
     // Fork: sparse infill, see FillArches.
@@ -119,7 +119,8 @@ enum InfillPattern : int {
 // Solid infill patterns made of tiles (FillTiled).
 inline bool is_tiled_infill(const InfillPattern pattern)
 {
-    return pattern == ipBasketWeave || pattern == ipHerringbone || pattern == ipTumblingBlocks || pattern == ipSunburst || pattern == ipVoronoi || pattern == ipFishScales;
+    return pattern == ipBasketWeave || pattern == ipHerringbone || pattern == ipTumblingBlocks || pattern == ipSunburst || pattern == ipVoronoi || pattern == ipFishScales ||
+           pattern == ipPenrose;
 }
 
 enum class IroningType {
@@ -777,6 +778,7 @@ PRINT_CONFIG_CLASS_DEFINE(
     ((ConfigOptionEnum<InfillPattern>,  top_fill_pattern))
     ((ConfigOptionEnum<InfillPattern>,  bottom_fill_pattern))
     ((ConfigOptionFloat,                solid_infill_tile_size))
+    ((ConfigOptionBool,                 solid_infill_tile_outline))
     ((ConfigOptionBool,                 gradual_infill))
     ((ConfigOptionPercent,              gradual_infill_density))
     ((ConfigOptionInt,                  gradual_infill_steps))

@@ -76,6 +76,8 @@ struct SurfaceFillParams
     bool            fixed_angle = false;
     // Tile size in mm of the tiled patterns, zero for the others.
     double          tile_size = 0.;
+    // A line along the borders between the tiles, false for the other patterns.
+    bool            tile_outline = false;
     // Is bridging used for this fill? Bridging parameters may be used even if this->flow.bridge() is not set.
     bool 			bridge;
     // Non-negative for a bridge.
@@ -121,6 +123,7 @@ struct SurfaceFillParams
 		RETURN_COMPARE_NON_EQUAL(angle);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, fixed_angle);
 		RETURN_COMPARE_NON_EQUAL(tile_size);
+		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, tile_outline);
 		RETURN_COMPARE_NON_EQUAL(density);
 //		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, dont_adjust);
 		RETURN_COMPARE_NON_EQUAL(anchor_length);
@@ -141,6 +144,7 @@ struct SurfaceFillParams
 				this->angle   			== rhs.angle   			&&
 				this->fixed_angle		== rhs.fixed_angle		&&
 				this->tile_size			== rhs.tile_size		&&
+				this->tile_outline		== rhs.tile_outline		&&
 				this->bridge   			== rhs.bridge   		&&
 //				this->bridge_angle 		== rhs.bridge_angle		&&
 				this->density   		== rhs.density   		&&
@@ -303,6 +307,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		            continue;
 
 		        params.tile_size = is_tiled_infill(params.pattern) ? region_config.solid_infill_tile_size.value : 0.;
+		        params.tile_outline = is_tiled_infill(params.pattern) && region_config.solid_infill_tile_outline.value;
 
 		        if (is_bridge) {
 		            params.extrusion_role = surface.surface_type == stInternalBridge ? ExtrusionRole::InternalBridgeInfill : ExtrusionRole::BridgeInfill;
@@ -463,6 +468,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		        params.angle 		= float(region_fill_angle(layerm.region().config(), *layer.object(), true));
 		        params.fixed_angle  = ! layerm.region().config().rotate_solid_infill_direction;
 		        params.tile_size    = 0.;
+		        params.tile_outline = false;
 		        // calculate the actual flow we'll be using for this infill
 				params.flow = layerm.flow(frSolidInfill);
 		        params.spacing = params.flow.spacing();	        
@@ -651,8 +657,11 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
             fill_ensuring->print_region_config = &m_regions[surface_fill.region_id]->region().config();
         }
 
-        if (is_tiled_infill(surface_fill.params.pattern))
-            dynamic_cast<FillTiled*>(f.get())->tile_size = surface_fill.params.tile_size;
+        if (is_tiled_infill(surface_fill.params.pattern)) {
+            auto *fill_tiled    = dynamic_cast<FillTiled*>(f.get());
+            fill_tiled->tile_size = surface_fill.params.tile_size;
+            fill_tiled->outline   = surface_fill.params.tile_outline;
+        }
 
         // calculate flow spacing for infill pattern generation
         bool using_internal_flow = ! surface_fill.surface.is_solid() && ! surface_fill.params.bridge;
@@ -872,6 +881,7 @@ Polylines Layer::generate_sparse_infill_polylines_for_anchoring(FillAdaptive::Oc
         case ipSunburst:
         case ipVoronoi:
         case ipFishScales:
+        case ipPenrose:
         case ipFermatSpiral:
         case ipArches:
         case ipZigZag: break;

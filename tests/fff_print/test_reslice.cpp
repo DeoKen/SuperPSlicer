@@ -174,7 +174,7 @@ const std::vector<std::string> fork_keys {
     "scarf_seam_not_near_overhangs", "scarf_seam_overhang_distance", "seam_avoid_overhangs", "seam_notch_all", "seam_notch_angle", "seam_notch_inner",
     "seam_notch_outer", "small_area_infill_flow_compensation", "small_area_infill_flow_compensation_model",
     "small_perimeter_max_length", "small_perimeter_min_length", "solid_infill_acceleration", "solid_infill_direction",
-    "solid_infill_fan_speed", "solid_infill_tile_size", "support_material_acceleration", "support_material_fan_speed",
+    "solid_infill_fan_speed", "solid_infill_tile_outline", "solid_infill_tile_size", "support_material_acceleration", "support_material_fan_speed",
     "support_material_interface_acceleration", "support_material_interface_fan_speed", "support_material_own_brim",
     "top_fan_speed", "top_solid_infill_acceleration", "travel_acceleration", "travel_short_distance_acceleration",
     // Stock settings whose steps were not all invalidated (fixed here).

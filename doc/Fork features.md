@@ -2450,7 +2450,7 @@ classic, run `python "Stuff/Scripts/Test models/arachne_wall_test_measure.py" <t
 
 ## 48. Solid infill in tiles
 
-**What it does.** Six new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
+**What it does.** Seven new patterns for the top and bottom fill (Print > Infill > Solid infill pattern). The surface is split
 into tiles and each tile is filled with straight monotonic lines in its own direction (Fish Scales: with arcs). It stays flat and completely filled;
 the tiles show because the lines reflect the light differently. Only the visible top / bottom layer, as the other top /
 bottom patterns; the solid infill below and the bridges are the same as with Monotonic.
@@ -2463,24 +2463,59 @@ bottom patterns; the solid infill below and the bridges are the same as with Mon
 | Sunburst | `sunburst` | 16 wedges around a 16-sided center, at the center of the object | along one border of / across the wedge, alternating |
 | Voronoi Shards | `voronoi` | random cells, always the same ones | 5 directions +- 8 degrees |
 | Fish Scales | `fishscales` | circles on staggered rows, each covered by the rows below it | arcs around the center of the circle |
+| Penrose | `penrose` | wide and narrow diamonds in a layout that never repeats, around a star at the center of the object | across the diamond, 10 directions 18 degrees apart, always different for neighbors |
 
 **Settings.** `solid_infill_tile_size` (mm, default 12, 3-200; "Tile size" next to the patterns, greyed out without a tile
 pattern): side of the square / rhombus, length of the plank, diameter of the center of the sunburst, average size of a shard, radius of a fish scale
-(rounded to whole lines).
+(rounded to whole lines), length of a wide Penrose diamond.
 Tiles less than 4-6 lines wide are enlarged. The directions above are relative to the solid infill direction
 (`solid_infill_direction`, or the fill angle): with the default 45 degrees the squares stand on a corner, set 0 for straight
 ones. The pattern doesn't turn from layer to layer (as Aligned Rectilinear). Stock PrusaSlicer doesn't know the new values.
 
+`solid_infill_tile_outline` ("Outline tiles" next to the tile size, default off): prints one line along the borders between the tiles,
+a thin frame around every tile. It closes the small gaps between the tiles: without it, every line that turns around at a border
+leaves a pinhole, and lines slanted to the border leave thin wedges (mostly Voronoi Shards, Penrose and Sunburst). The
+"Infill/perimeters overlap" only applies at the perimeters, not between the tiles.
+
 **How it works.** `Fill/FillTiled.*`: `make_tiles()` makes the tiles around the center of the object, the surface is cut with
 them and each part is filled by the code of Monotonic (Fish Scales:
 `fill_by_arcs()`, circles clipped to the part, their ends connected along its border). Every tile fits its line spacing between its borders, so the flow is set
-per tile (`Fill::polyline_spacings()`). Strips narrower than 2.5 lines cut off by the outline, and parts of a tile narrower than
-1.5 lines, are split between the neighbors in front of them. Where lines end at a slanted border, they overlap it just enough
-(a quarter of a line at most) to print the area of the tile. The next tile is the one starting closest to the end of
+per tile (`Fill::polyline_spacings()`). Strips narrower than 2.5 lines cut off by the edge of the surface, and parts of a tile narrower than
+1.5 lines, are split between the neighbors in front of them (`merge_narrow_pieces()`); a short one, such as a cut off corner, goes to one neighbor
+as a whole, as every split adds a short border at an odd angle. A tile without a border parallel to its lines ends in a tip: the last line is where
+it just fits into the tip (`fit_lines()`). Half a line from its end, as at a border, there is no room for a line, which left holes where tips
+meet (Penrose; Voronoi Shards on 180 x 120 mm now has 38 instead of 99 gaps over 0.3 mm2 without the outline). Where lines end at a slanted
+border, they overlap it just enough (a quarter of a line at most) to print the area of the tile. The next tile is the one starting closest to the end of
 the last; tiles are never printed backwards. Small area flow compensation (section 17) applies to these patterns too.
 
-**How to test.** `fff_print_tests "[TiledInfill]"`: the tiles cover the plane once; printed and uncovered area within 3 % of
-Monotonic on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); same on every layer; directions in the G-code. Not test-printed yet.
+Penrose: ten large triangles around the center are split into smaller ones by the golden ratio, 20 times; two mirrored ones make a diamond. The ones
+away from the surface are dropped on the way. Always 20 times: the star at the center only repeats every 4 steps, else the diamonds would
+depend on the size of the surface and not line up between the layers.
+
+With the outline, the borders of a tile not printed yet with its neighbors are printed before its lines; a border shared by two tiles
+is a single line, ending at the side of the lines it meets. The lines of the tile overlap it just enough that the round corners of their
+turns close the pinhole (`outline_overlap()`: 0.07 mm for 0.4 mm lines at 0.2 mm layers, more for slanted lines, up to 0.35 of a line; none for lines
+parallel to it). An outline without this overlap leaves nearly all the gaps. Lines at less than 10 degrees to the longest such
+border are turned parallel to it (Voronoi Shards), otherwise a gap several mm long is left next to it.
+The borders are clipped segment by segment (`clip_borders()`): Clipper can return the points of an open line in the wrong order when it
+starts with a horizontal segment, which printed a slanted line across a tile.
+Measured on a 57 x 37 mm surface, 0.4 mm lines, 0.2 mm layers, 12 mm tiles (gaps between the tiles, not at the walls; plastic compared with no outline):
+
+| Pattern | Gaps off (number) | Gaps on (number) | Largest off | Largest on | Plastic |
+|---|---|---|---|---|---|
+| Basket Weave | 1.3 mm2 (449) | none | 0.012 mm2 | - | + 1.0 % |
+| Herringbone | 1.3 mm2 (413) | none | 0.004 mm2 | - | + 0.9 % |
+| Tumbling Blocks | 4.0 mm2 (474) | 0.3 mm2 (293) | 0.059 mm2 | 0.004 mm2 | + 1.4 % |
+| Sunburst | 9.3 mm2 (459) | 1.5 mm2 (98) | 0.149 mm2 | 0.018 mm2 | + 2.0 % |
+| Voronoi Shards | 14.7 mm2 (399) | 2.1 mm2 (316) | 0.744 mm2 | 0.048 mm2 | + 2.5 % |
+| Fish Scales | 2.9 mm2 (480) | 0.03 mm2 (17) | 0.043 mm2 | 0.003 mm2 | + 1.7 % |
+| Penrose | 16.4 mm2 (1176) | 2.0 mm2 (889) | 0.126 mm2 | 0.065 mm2 | + 4.7 % |
+
+**How to test.** `fff_print_tests "[TiledInfill]"`: the tiles cover the plane once and don't depend on the size of the surface; the Penrose
+diamonds have the right shape, and neighbors never the same direction; printed and uncovered area within 3 % of
+Monotonic (small Penrose diamonds: 5 %) on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); the
+outline lies on the borders of the tiles (except at most 1.5 % of it, in pieces under 2 mm, where strips at the edge are split), leaves less than
+half of the gap area and none in Basket Weave and Herringbone on the rectangle; same on every layer; directions in the G-code. The outline and Penrose are not test-printed yet.
 
 ---
 
@@ -2491,22 +2526,33 @@ a single line. It winds in to the middle over every second loop and back out ove
 other at the outline, without travel moves in between. Surfaces with holes too. No settings of its own.
 
 **How it works.** `Fill/FillFermatSpiral.*`: loops one line spacing apart are made from the outline inwards, the spacing fitted to
-the width of the surface where it is narrowest, at any angle (10 % at most). Each loop is joined to the next one by two lines a spacing apart (`join()`). The
-place moves by one line from loop to loop, to the same side, which makes the spiral. On a flat side that shows as a fine diagonal
-line, so the crossings follow a crease instead (`find_corners()`): the line where the corners of the loops meet, from a corner of
-the surface to the middle, where the lines change direction anyway. The crease closest to 90 degrees or sharper all the way is
-chosen. At wider corners the crossings can't stay beside the crease at every loop, the line then turns back now and then. Round
-surfaces have no crease, there the diagonal line remains. Loops which can't be joined (a surface splitting into several parts) are printed as spirals of their own.
-Gaps in the middle and in corners, up to two lines wide, are filled with lines of matching width, as the gap fill between
-perimeters (more travel moves there). These may be narrower than the layer height, also as the gap fill. What the medial axis
-leaves out (places slightly wider than two lines, short ones, round ones with many corners) is filled in a second step, with no
-more plastic than the gap takes. Offsets very rarely reach outside of the surface by rounding, that is cut off. Small area flow compensation does not apply.
+the width of the surface where it is narrowest, at any angle (10 % at most). Both lines change from their loop to the one after the
+next along a crease (`find_creases()`), so there are no short lines across the loops, which showed as a zigzag line before:
+
+- At a corner of the surface the line comes out of the corner two loops further in. Only the corner itself shows.
+- Round surfaces have no corner. There the lines change over gradually along a bend of up to 120 degrees. The space opening up
+  between the first loops is filled by making two lines wider (up to 1.45 lines), until there is space for the two ends of the
+  spiral, which start thin. The same the other way around in the middle.
+
+`SpiralBuilder` makes each of these lines from the one before it, every side moved in parallel (`moved()`), so neighbours keep their
+distance. It checks that they stay between their loops (`is_between()`), change over only where they turn (`is_hidden()`) and don't get
+onto each other (`is_free()`). All corners and bends of the first loop are tried in both directions, the one reaching the most loops is
+used. What is left where a surface splits into several parts is inserted in the same way into the line next to it. Single loops where
+that doesn't work are joined by two short lines a spacing apart (`open_loop()`), at corners of 90 degrees where possible. Loops which
+can't be joined are printed as spirals of their own.
+One line consists of pieces of different width. The gaps they leave, up to two lines wide, are filled with lines of matching width, as
+the gap fill between perimeters (more travel moves there). These may be narrower than the layer height, also as the gap fill. What the
+medial axis leaves out (places slightly wider than two lines, short ones, round ones with many corners) is filled in a second step, with
+no more plastic than the gap takes. Offsets very rarely reach outside of the surface by rounding, that is cut off. Small area flow
+compensation does not apply.
 
 **How to test.** `fff_print_tests "[FermatSpiral]"`: printed area within 3 % of the surface, no gap over 1.5 mm2, one line for at
-least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself; on rectangles all
-crossings but 4 within 3 lines of a crease; L shape, two wide parts with a narrow one between, and a circle are filled too; strips of 2 to 6 lines at several angles, rings and a hexagon with a hole have no gap over 0.3 mm2; lines
-narrower than the layer height don't stop the slicing. Checked on 2938 bottom layers (two angles each) from models, projects and
-G-code files: 3 of 5692 filled areas have a gap over 0.3 mm2 (0.48 at most), nothing outside. Not test-printed yet.
+least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself; at most 4 jogs (turns to one
+side and back within a line spacing) on rectangles, a ring, a slanted strip, an L shape, two wide parts with a narrow one between, a
+circle, a triangle and a hexagon; strips of 2 to 6 lines at several angles, rings and a hexagon with a hole have no gap over 0.3 mm2; lines narrower than the
+layer height don't stop the slicing. Compared with the zigzag version on 2998 layers and top surfaces of 207 models: jogs 33312 -> 5055.
+Plain loops have 7175 of them too, where the outline itself has steps (letters, holes slightly out of line); beyond those the spiral
+adds 1130, before 28430. No gap over 0.3 mm2 in either. All surfaces together take 79 s instead of 144 s. Not test-printed yet.
 
 ---
 

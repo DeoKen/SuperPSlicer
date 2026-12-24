@@ -154,6 +154,7 @@ static const t_config_enum_values s_keys_map_InfillPattern {
     { "sunburst",           ipSunburst },
     { "voronoi",            ipVoronoi },
     { "fishscales",         ipFishScales },
+    { "penrose",            ipPenrose },
     { "fermatspiral",       ipFermatSpiral },
     { "arches",             ipArches }
 };
@@ -1541,6 +1542,7 @@ void PrintConfigDef::init_fff_params()
         { "sunburst",           L("Sunburst") },
         { "voronoi",            L("Voronoi Shards") },
         { "fishscales",         L("Fish Scales") },
+        { "penrose",            L("Penrose") },
         { "fermatspiral",       L("Fermat Spiral") }
     });
 
@@ -1560,15 +1562,24 @@ void PrintConfigDef::init_fff_params()
     def = this->add("solid_infill_tile_size", coFloat);
     def->label = L("Solid infill tile size");
     def->category = L("Infill");
-    def->tooltip = L("Size of the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst, Voronoi Shards and Fish Scales "
+    def->tooltip = L("Size of the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst, Voronoi Shards, Fish Scales and Penrose "
                      "top / bottom fill patterns: the side of a square or rhombus, the length of a herringbone plank (3 times its width), the "
-                     "diameter of the center of the sunburst, the average size of a shard, the radius of a fish scale. Smaller tiles have more line ends and "
-                     "print slower. Tiles only a few lines wide are enlarged.");
+                     "diameter of the center of the sunburst, the average size of a shard, the radius of a fish scale, the length of a wide Penrose "
+                     "diamond. Smaller tiles have more line ends and print slower. Tiles only a few lines wide are enlarged.");
     def->sidetext = L("mm");
     def->min = 3;
     def->max = 200;
     def->mode = comAdvanced;
     def->set_default_value(new ConfigOptionFloat(12));
+
+    def = this->add("solid_infill_tile_outline", coBool);
+    def->label = L("Outline tiles");
+    def->category = L("Infill");
+    def->tooltip = L("Prints a line along the borders between the tiles of the Basket Weave, Herringbone, Tumbling Blocks, Sunburst, Voronoi Shards, "
+                     "Fish Scales and Penrose top / bottom fill patterns, and lets the lines of the tiles overlap it slightly. This closes the small gaps "
+                     "where the lines turn around at the border of a tile. The outline shows as a thin frame around every tile.");
+    def->mode = comAdvanced;
+    def->set_default_value(new ConfigOptionBool(false));
 
     def = this->add("gradual_infill", coBool);
     def->label = L("Gradual infill under tops");

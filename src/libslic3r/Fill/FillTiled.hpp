@@ -40,6 +40,8 @@ public:
 
     // Tile size in mm, see solid_infill_tile_size.
     double tile_size { 12. };
+    // Print a line along the borders between the tiles, see solid_infill_tile_outline.
+    bool   outline { false };
 
 protected:
     // The tiles shall line up between the layers.
