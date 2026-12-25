@@ -1775,6 +1775,18 @@ PrusaSlicer 2.9.6 bugs found while testing (2026-10-23, 2026-10-27):
 - **Joining lines could crash** (2026-12-24). `chain_lines()` (`ShortestPath.cpp`) read an entry of its lookup after erasing it; when
   several threads are slicing, that memory can belong to another one by then. PrusaSlicer 2.9.8 itself does not call it any more, but
   the steps of the gradual infill (section 52) and "Outline tiles" (section 48) do. It also kept the distance of its first call for all others.
+- **Organic supports differed from slice to slice and between computers** (2026-12-24, 2.9.8.02, found by the torture tests in the cloud). Only
+  slightly: other branches merged. Grid and Snug were always the same. Three causes (`Support/TreeSupport.cpp`, `TreeSupportCommon.cpp`):
+  - Several threads put the tips of the branches and the interfaces into the same lists, in the order they finished. How the branches
+    merge depends on that order. Now every layer collects its own, and they are added from the bottom to the top afterwards
+    (`add_tips_and_roofs()`), the order of a single thread.
+  - How many branches are merged at a time depended on the number of threads of the processor (`merge_influence_areas()`), so another
+    computer made other supports from the same project. Now always the number for 16 threads.
+  - One object with a contact distance of 0 (soluble) kept the supports of everything sliced after it at least 0.1 mm away from the
+    walls, until the program was closed. Now only its own.
+- **Crash: organic supports with an XY separation of 0** (2026-12-24, 2.9.8.02). Division by zero in `TreeModelVolumes::calculateAvoidance()`
+  as soon as something needed supports (not with a contact distance of 0). Now the branches keep 0.1 mm, as PrusaSlicer does with soluble
+  interfaces; the first layer still uses the setting itself.
 
 Output: the settings block of G-code from the default config now has `cooling_slowdown_logic = uniform_cooling` instead
 of an empty value (a comment, the moves are unchanged). The golden test treats that line as equal to stock's empty one.
@@ -1783,7 +1795,8 @@ of an empty value (a comment, the moves are unchanged). The golden test treats t
 nozzle_diameter". Manually: `superpslicer-console --export-gcode --load "<print preset>.ini" model.stl` no longer crashes.
 `libslic3r_tests "[ChainLines]"`: mixed up pieces of lines are joined, also by several threads at the same time.
 `fff_print_tests "[Reslice]"`: changes every setting of the fork (and the stock ones above) on a sliced print and compares with
-a new slice, slices the same model 30 times, object labels, shrinkage, export with a collision. Other settings:
+a new slice, slices the same model 30 times, organic supports with 1 to 16 threads, after a soluble object and without an XY separation,
+object labels, shrinkage, export with a collision. Other settings:
 `set RESLICE_KEYS=key1,key2` then `fff_print_tests "[.Reslice]"`. **Add every new setting to `fork_keys` in
 `tests/fff_print/test_reslice.cpp`.**
 `fff_print_tests "[GCodeSettings]"`: "G-code viewer: SuperSlicer G-code opens" (with / without the block delimiters,

@@ -235,9 +235,6 @@ public:
     TreeSupportSettings() = default; // required for the definition of the config variable in the TreeSupportGenerator class.
     explicit TreeSupportSettings(const TreeSupportMeshGroupSettings &mesh_group_settings, const SlicingParameters &slicing_params);
 
-    // some static variables dependent on other meshes that are not currently processed.
-    // Has to be static because TreeSupportConfig will be used in TreeModelVolumes as this reduces redundancy.
-    inline static bool soluble = false;
     /*!
      * \brief Width of a single line of support.
      */
@@ -551,6 +548,7 @@ public:
         slicing_parameters(rhs.slicing_parameters), support_parameters(rhs.support_parameters), config(rhs.config),
         layer_storage(rhs.layer_storage), top_contacts(rhs.top_contacts), top_interfaces(rhs.top_interfaces), top_base_interfaces(rhs.top_base_interfaces) 
     {}
+    virtual ~InterfacePlacer() = default;
 
     const SlicingParameters    &slicing_parameters;
     const SupportParameters    &support_parameters;
@@ -582,7 +580,8 @@ public:
         this->add_roof_unguarded(std::move(overhang_areas), 0, std::min(dtt_roof, this->support_parameters.num_top_interface_layers));
     }
 
-    void add_roof_unguarded(Polygons &&new_roofs, const size_t insert_layer_idx, const size_t dtt_roof)
+    // Virtual (fork): RichInterfacePlacer only collects the interfaces.
+    virtual void add_roof_unguarded(Polygons &&new_roofs, const size_t insert_layer_idx, const size_t dtt_roof)
     {
         assert(support_parameters.has_top_contacts);
         assert(dtt_roof <= support_parameters.num_top_interface_layers);

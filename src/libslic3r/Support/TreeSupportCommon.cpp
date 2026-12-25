@@ -129,7 +129,9 @@ TreeSupportSettings::TreeSupportSettings(const TreeSupportMeshGroupSettings &mes
 
     layer_start_bp_radius = (bp_radius - branch_radius) / bp_radius_increase_per_layer;
 
-    if (TreeSupportSettings::soluble) {
+    // Fork: of this object. It was a global switch that one object with soluble interfaces turned on for all that were sliced later.
+    // Also without a distance: TreeModelVolumes::calculateAvoidance() moves in steps of this size, it crashed with a division by zero.
+    if (slicing_params.soluble_interface || xy_min_distance == 0) {
         // safeOffsetInc can only work in steps of the size xy_min_distance in the worst case => xy_min_distance has to be a bit larger than 0 in this worst case and should be large enough for performance to not suffer extremely
         // When for all meshes the z bottom and top distance is more than one layer though the worst case is xy_min_distance + min_feature_size
         // This is not the best solution, but the only one to ensure areas can not lag though walls at high maximum_move_distance.

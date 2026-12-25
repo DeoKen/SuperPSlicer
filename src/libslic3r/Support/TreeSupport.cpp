@@ -146,15 +146,6 @@ static std::vector<std::pair<TreeSupportSettings, std::vector<size_t>>> group_me
 {
     std::vector<std::pair<TreeSupportSettings, std::vector<size_t>>> grouped_meshes;
 
-    //FIXME this is ugly, it does not belong here.
-    for (size_t object_id : print_object_ids) {
-        const PrintObject       &print_object  = *print.get_object(object_id);
-        const PrintObjectConfig &object_config = print_object.config();
-        if (object_config.support_material_contact_distance < EPSILON)
-            // || min_feature_size < scaled<coord_t>(0.1) that is the minimum line width
-            TreeSupportSettings::soluble = true;
-    }
-
     size_t largest_printed_mesh_idx = 0;
 
     // Group all meshes that can be processed together. NOTE this is different from mesh-groups! Only one setting object is needed per group, 
@@ -846,19 +837,28 @@ static std::optional<std::pair<Point, size_t>> polyline_sample_next_point_at_dis
     return union_(ret);
 }
 
+// Fork: only collects the tree tips and interfaces below the overhangs of one layer, generate_initial_areas() adds them to the outputs.
 class RichInterfacePlacer : public InterfacePlacer {
 public:
+    struct Found {
+        struct Roof {
+            Polygons    polygons;
+            size_t      layer_idx;
+            size_t      dtt_roof;
+        };
+        std::vector<Roof>                   roofs;
+        std::vector<SupportElementState>    tips;
+    };
+
     RichInterfacePlacer(
         const InterfacePlacer        &interface_placer,
         const TreeModelVolumes       &volumes,
         bool                          force_tip_to_roof,
-        size_t                        num_support_layers,
-        std::vector<SupportElements> &move_bounds)
+        Found                        &found)
     :
         InterfacePlacer(interface_placer),
-        volumes(volumes), force_tip_to_roof(force_tip_to_roof), move_bounds(move_bounds)
+        volumes(volumes), force_tip_to_roof(force_tip_to_roof), m_found(found)
     {
-        m_already_inserted.assign(num_support_layers, {});
         this->min_xy_dist = this->config.xy_distance > this->config.xy_min_distance;
     }
     const TreeModelVolumes                             &volumes;
@@ -946,6 +946,11 @@ public:
         }
     }
 
+    void add_roof_unguarded(Polygons &&new_roofs, const size_t insert_layer_idx, const size_t dtt_roof) override
+    {
+        m_found.roofs.push_back({ std::move(new_roofs), insert_layer_idx, dtt_roof });
+    }
+
 private:
     // called by this->add_points_along_lines()
     void add_point_as_influence_area(std::pair<Point, LineStatus> p, LayerIndex insert_layer, size_t dont_move_until, bool roof, bool skip_ovalisation)
@@ -958,50 +963,63 @@ private:
             tree_supports_show_error("Unable to add tip. Some overhang may not be supported correctly."sv, true);
             return;
         }
-        Polygons circle{ m_base_circle };
-        circle.front().translate(p.first);
-        {
-            Point hash_pos = p.first / ((config.min_radius + 1) / 10);
-            std::lock_guard<std::mutex> critical_section_movebounds(m_mutex_movebounds);
-            if (!m_already_inserted[insert_layer].count(hash_pos)) {
-                // normalize the point a bit to also catch points which are so close that inserting it would achieve nothing
-                m_already_inserted[insert_layer].emplace(hash_pos);
-                static constexpr const size_t dtt = 0;
-                SupportElementState state;
-                state.target_height = insert_layer;
-                state.target_position = p.first;
-                state.next_position = p.first;
-                state.layer_idx = insert_layer;
-                state.effective_radius_height = dtt;
-                state.to_buildplate = to_bp;
-                state.distance_to_top = dtt;
-                state.result_on_layer = p.first;
-                assert(state.result_on_layer_is_set());
-                state.increased_to_model_radius = 0;
-                state.to_model_gracious = gracious;
-                state.elephant_foot_increases = 0;
-                state.use_min_xy_dist = min_xy_dist;
-                state.supports_roof = roof;
-                state.dont_move_until = dont_move_until;
-                state.can_use_safe_radius = safe_radius;
-                state.missing_roof_layers = force_tip_to_roof ? dont_move_until : 0;
-                state.skip_ovalisation = skip_ovalisation;
-                move_bounds[insert_layer].emplace_back(state, std::move(circle));
-            }
-        }
+        static constexpr const size_t dtt = 0;
+        SupportElementState state;
+        state.target_height = insert_layer;
+        state.target_position = p.first;
+        state.next_position = p.first;
+        state.layer_idx = insert_layer;
+        state.effective_radius_height = dtt;
+        state.to_buildplate = to_bp;
+        state.distance_to_top = dtt;
+        state.result_on_layer = p.first;
+        assert(state.result_on_layer_is_set());
+        state.increased_to_model_radius = 0;
+        state.to_model_gracious = gracious;
+        state.elephant_foot_increases = 0;
+        state.use_min_xy_dist = min_xy_dist;
+        state.supports_roof = roof;
+        state.dont_move_until = dont_move_until;
+        state.can_use_safe_radius = safe_radius;
+        state.missing_roof_layers = force_tip_to_roof ? dont_move_until : 0;
+        state.skip_ovalisation = skip_ovalisation;
+        m_found.tips.emplace_back(state);
     }
 
     // Outputs
-    std::vector<SupportElements>                       &move_bounds;
+    Found                                              &m_found;
 
     // Temps
     static constexpr const auto                         m_base_radius = scaled<int>(0.01);
     const Polygon                                       m_base_circle { make_circle(m_base_radius, SUPPORT_TREE_CIRCLE_RESOLUTION) };
-    
-    // Mutexes, guards
-    std::mutex                                          m_mutex_movebounds;
-    std::vector<std::unordered_set<Point, PointHash>>   m_already_inserted;
 };
+
+// Fork: adds what the threads of generate_initial_areas() found to the outputs, one layer after the other from the bottom to the top.
+// How the branches merge depends on the order of the tips, and on which one of two tips at the same spot is kept. The threads finish
+// in a different order every time, so tips added by them directly gave other supports now and then.
+static void add_tips_and_roofs(
+    const TreeSupportSettings                   &config,
+    const size_t                                 num_support_layers,
+    std::vector<RichInterfacePlacer::Found>    &&found,
+    std::vector<SupportElements>                &move_bounds,
+    InterfacePlacer                             &interface_placer)
+{
+    const Polygon                                       base_circle = make_circle(scaled<int>(0.01), SUPPORT_TREE_CIRCLE_RESOLUTION);
+    std::vector<std::unordered_set<Point, PointHash>>   already_inserted(num_support_layers);
+    for (RichInterfacePlacer::Found &layer : found) {
+        for (RichInterfacePlacer::Found::Roof &roof : layer.roofs)
+            interface_placer.add_roof_unguarded(std::move(roof.polygons), roof.layer_idx, roof.dtt_roof);
+        for (const SupportElementState &tip : layer.tips)
+            // normalize the point a bit to also catch points which are so close that inserting it would achieve nothing
+            if (already_inserted[tip.layer_idx].emplace(tip.target_position / ((config.min_radius + 1) / 10)).second) {
+                Polygons circle{ base_circle };
+                circle.front().translate(tip.target_position);
+                move_bounds[tip.layer_idx].emplace_back(tip, std::move(circle));
+            }
+        // Free the memory.
+        layer = {};
+    }
+}
 
 int generate_raft_contact(
     const PrintObject               &print_object,
@@ -1307,15 +1325,16 @@ static void generate_initial_areas(
                 raw_overhangs.push_back({ layer_idx, &overhangs[overhang_idx] });
     }
 
-    RichInterfacePlacer rich_interface_placer{ interface_placer, volumes, force_tip_to_roof, num_support_layers, move_bounds };
+    std::vector<RichInterfacePlacer::Found> found(raw_overhangs.size());
 
     tbb::parallel_for(tbb::blocked_range<size_t>(0, raw_overhangs.size()),
         [&volumes, &config, &raw_overhangs, &mesh_group_settings,
-         min_xy_dist, roof_enabled, num_support_roof_layers, extra_outset, circle_length_to_half_linewidth_change, connect_length,
-         &rich_interface_placer, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
+         min_xy_dist, force_tip_to_roof, roof_enabled, num_support_roof_layers, extra_outset, circle_length_to_half_linewidth_change, connect_length,
+         &interface_placer, &found, &throw_on_cancel](const tbb::blocked_range<size_t> &range) {
         for (size_t raw_overhang_idx = range.begin(); raw_overhang_idx < range.end(); ++ raw_overhang_idx) {
             size_t           layer_idx    = raw_overhangs[raw_overhang_idx].first;
             const Polygons  &overhang_raw = *raw_overhangs[raw_overhang_idx].second;
+            RichInterfacePlacer rich_interface_placer{ interface_placer, volumes, force_tip_to_roof, found[raw_overhang_idx] };
 
             // take the least restrictive avoidance possible
             Polygons relevant_forbidden;
@@ -1439,6 +1458,7 @@ static void generate_initial_areas(
         }
     });
 
+    add_tips_and_roofs(config, num_support_layers, std::move(found), move_bounds, interface_placer);
     finalize_raft_contact(print_object, raft_contact_layer_idx, interface_placer.top_contacts_mutable(), move_bounds);
 }
 
@@ -2368,7 +2388,9 @@ static void merge_influence_areas(
     size_t num_buckets_initial;
     {
         // How many buckets per first merge iteration?
-        const size_t num_threads     = tbb::this_task_arena::max_concurrency();
+        // Fork: a fixed number instead of the threads of this computer. The size of the buckets decides which branches merge first,
+        // so computers with more or fewer threads made other supports.
+        static constexpr const size_t num_threads = 16;
         // 4 buckets per thread if possible,
         const size_t num_buckets_min = (input_size + 2) / 4;
         // 2 buckets per thread otherwise.

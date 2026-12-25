@@ -9,11 +9,13 @@
 
 #include <boost/algorithm/string.hpp>
 #include <boost/nowide/fstream.hpp>
+#include <oneapi/tbb/task_arena.h>
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
 #include "libslic3r/PrintConfig.hpp"
+#include "libslic3r/TriangleMesh.hpp"
 
 #include "test_data.hpp"
 
@@ -332,4 +334,104 @@ TEST_CASE("Slicing the same model again gives the same G-code", "[Reslice]") {
         else
             REQUIRE(first_difference(out, reference) == "");
     }
+}
+
+namespace {
+
+// Six roofs on four posts each, every one a layer higher than the one before.
+TriangleMesh roofs_on_posts()
+{
+    TriangleMesh out;
+    for (int i = 0; i < 6; ++ i) {
+        const float  y = 10.f * i, z = 9.f + 0.3f * i;
+        TriangleMesh roof = make_cube(9., 9., 1.2);
+        roof.translate(0.f, y, z);
+        out.merge(roof);
+        for (const float post_x : { 0.f, 7.f })
+            for (const float post_y : { y, y + 7.f }) {
+                TriangleMesh post = make_cube(2., 2., z + 0.6);
+                post.translate(post_x, post_y, 0.f);
+                out.merge(post);
+            }
+    }
+    return out;
+}
+
+// Slices the model of a print that was made before.
+std::string slice_again(const Model &model, const DynamicPrintConfig &config)
+{
+    Print print;
+    print.set_status_silent();
+    print.apply(model, config);
+    return body(gcode(print));
+}
+
+DynamicPrintConfig organic_config()
+{
+    DynamicPrintConfig config = base_config(false);
+    config.set_deserialize_strict({
+        { "support_material", "1" }, { "support_material_auto", "1" }, { "support_material_style", "organic" },
+        // The lines below a roof leave gaps, supported by a grid of tips right below them. They are in the same layer as the tips below
+        // the interfaces of a higher roof. In a grid the order of the tips decides which branches merge first.
+        { "extra_perimeters_on_overhangs", "1" }, { "thick_bridges", "0" }, { "bridge_flow_ratio", "0.8" } });
+    return config;
+}
+
+} // namespace
+
+// How the branches merge depends on the order of their tips and on the number of branches that are merged at a time. In stock the first
+// depends on which thread is faster (about 1 in 40 slices was different), the second on the number of threads of the computer.
+TEST_CASE("Organic supports don't depend on the threads", "[Reslice]") {
+    const DynamicPrintConfig config = organic_config();
+    Model       model;
+    std::string reference;
+    {
+        Print print;
+        init_print({ roofs_on_posts() }, print, model, config);
+        reference = body(gcode(print));
+    }
+    REQUIRE(reference.find(";TYPE:Support material interface") != std::string::npos);
+    // 0 = as many threads as the computer has.
+    for (const int threads : { 1, 2, 4, 8, 16, 0, 0, 0, 0, 0, 0, 0 }) {
+        std::string out;
+        const auto  slice = [&model, &config, &out]() { out = slice_again(model, config); };
+        if (threads == 0)
+            slice();
+        else
+            tbb::task_arena(threads).execute(slice);
+        INFO(threads << " threads");
+        CHECK(first_difference(out, reference) == "");
+    }
+}
+
+// One object with soluble interfaces (no gap to the supports) moved the organic supports of everything sliced after it away from the
+// walls, until the program was closed (stock).
+TEST_CASE("Organic supports don't depend on what was sliced before", "[Reslice]") {
+    DynamicPrintConfig config = organic_config();
+    config.set_deserialize_strict({ { "support_material_xy_spacing", "0.05" } });
+    DynamicPrintConfig soluble = config;
+    soluble.set_deserialize_strict({ { "support_material_contact_distance", "0" } });
+    Model model;
+    {
+        Print print;
+        init_print({ roofs_on_posts() }, print, model, config);
+    }
+    const std::string reference = slice_again(model, config);
+    slice_again(model, soluble);
+    CHECK(first_difference(slice_again(model, config), reference) == "");
+}
+
+// Division by zero in stock. Now the smallest separation PrusaSlicer uses with soluble interfaces, 0.1 mm.
+TEST_CASE("Organic supports without an XY separation", "[Reslice]") {
+    DynamicPrintConfig config = organic_config();
+    Model model;
+    {
+        Print print;
+        init_print({ roofs_on_posts() }, print, model, config);
+    }
+    config.set_deserialize_strict({ { "support_material_xy_spacing", "0" } });
+    const std::string without = slice_again(model, config);
+    config.set_deserialize_strict({ { "support_material_xy_spacing", "0.1" } });
+    CHECK(without.find(";TYPE:Support material interface") != std::string::npos);
+    CHECK(first_difference(without_comments(without), without_comments(slice_again(model, config))) == "");
 }
