@@ -1,6 +1,6 @@
 # Fork features (PrusaSlicer 2.9.8 + SuperSlicer ports)
 
-This branch (`claude/poc-per-feature-2.9.6`, name kept from its start) is PrusaSlicer 2.9.8 (2.9.6 until 2026-11-04, 2.9.7 until 2026-12-20,
+This branch (`main`, called `claude/poc-per-feature-2.9.6` until 2026-12-24) is PrusaSlicer 2.9.8 (2.9.6 until 2026-11-04, 2.9.7 until 2026-12-20,
 stock 2.9.8 merged in, baseline branch `prusa-2.9.8`) with a small set of features ported from
 SuperSlicer 2.7 and OrcaSlicer (and a few improvements). This document lists every feature added on top of stock PrusaSlicer:
 what it does, its settings, how it works and how to test it. **Update it in the same commit as any new feature.**
