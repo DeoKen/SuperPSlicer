@@ -388,6 +388,8 @@ public:
 
     Field*          get_field(const t_config_option_key &opt_key, Page** selected_page, int opt_index = -1);
 	void			toggle_option(const std::string& opt_key, bool toggle, int opt_index = -1);
+	// Fork: why a field is greyed out, and what a click on it does, see GreyedOutFields.hpp.
+	GreyedOutHint	field_hint(const t_config_option_key& opt_id);
 	wxSizer*		description_line_widget(wxWindow* parent, ogStaticText** StaticText, wxString text = wxEmptyString);
 	bool			current_preset_is_dirty() const;
 	bool			saved_preset_is_dirty() const;

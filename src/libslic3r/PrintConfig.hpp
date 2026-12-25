@@ -123,6 +123,12 @@ inline bool is_tiled_infill(const InfillPattern pattern)
            pattern == ipPenrose;
 }
 
+// Fork: patterns chosen for their look. In the lists of the settings they come last, below a heading of their own.
+inline bool is_decorative_infill(const InfillPattern pattern)
+{
+    return pattern == ipHilbertCurve || pattern == ipArchimedeanChords || pattern == ipOctagramSpiral || pattern == ipFermatSpiral || is_tiled_infill(pattern);
+}
+
 enum class IroningType {
     TopSurfaces,
     TopmostOnly,

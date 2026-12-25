@@ -400,14 +400,73 @@ void OG_CustomCtrl::OnPaint(wxPaintEvent&)
     }
 }
 
+const GreyedOutHint& OG_CustomCtrl::greyed_out_hint(const t_config_option_key& opt_id)
+{
+    if (const auto now = std::chrono::steady_clock::now(); opt_id != m_hint_field || now - m_hint_time > std::chrono::seconds(1)) {
+        m_hint_field = opt_id;
+        m_hint_time  = now;
+        m_hint       = opt_id.empty() || !opt_group->greyed_out_hint ? GreyedOutHint() : opt_group->greyed_out_hint(opt_id);
+    }
+    return m_hint;
+}
+
+t_config_option_key OG_CustomCtrl::greyed_out_field(const Line& line) const
+{
+    if (line.get_options().size() != 1)
+        return {};
+    const t_config_option_key& opt_id = line.get_options().front().opt_id;
+    Field*                     field  = opt_group->get_field(opt_id);
+    return field && field->getWindow() && !field->getWindow()->IsThisEnabled() ? opt_id : t_config_option_key();
+}
+
+t_config_option_key OG_CustomCtrl::greyed_out_field_at(const wxPoint& screen_pos) const
+{
+    if (!opt_group->greyed_out_hint)
+        return {};
+    for (const CtrlLine& line : ctrl_lines)
+        if (const wxWindow* check_box = line.og_line.near_label_widget_win;
+            check_box && !check_box->IsThisEnabled() && check_box->IsShown() && check_box->GetScreenRect().Contains(screen_pos))
+            return greyed_out_field(line.og_line);
+    return opt_group->greyed_out_field_at(screen_pos);
+}
+
 void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
 {
     const wxPoint pos = event.GetLogicalPosition(wxClientDC(this));
     wxString tooltip;
 
+    // Fork: a greyed out field, or another greyed out control: they get no mouse events themselves.
+    const wxPoint             screen_pos = ClientToScreen(event.GetPosition());
+    const t_config_option_key greyed_out = greyed_out_field_at(screen_pos);
+    if (!greyed_out.empty())
+        tooltip = opt_group->greyed_out_tooltip(greyed_out, greyed_out_hint(greyed_out));
+    else
+        for (const wxWindow* child : GetChildren())
+            if (!child->IsThisEnabled() && child->IsShown() && child->GetScreenRect().Contains(screen_pos))
+                tooltip = child->GetToolTipText();
+    SetCursor(!greyed_out.empty() && m_hint.go ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+    if (!tooltip.IsEmpty()) {
+        for (CtrlLine& line : ctrl_lines)
+            line.is_focused = false;
+        this->SetToolTip(tooltip);
+        Refresh();
+        Update();
+        event.Skip();
+        return;
+    }
+
     wxString language = wxGetApp().app_config->get("translation_language");
 
     const bool suppress_hyperlinks = get_app_config()->get_bool("suppress_hyperlinks");
+
+    // Fork: the label of a greyed out field.
+    t_config_option_key greyed_out_label;
+    for (const CtrlLine& line : ctrl_lines)
+        if (is_point_in_rect(pos, line.rect_label)) {
+            greyed_out_label = greyed_out_field(line.og_line);
+            break;
+        }
+    const wxString hint_text = greyed_out_hint(greyed_out_label).text;
 
     for (CtrlLine& line : ctrl_lines) {
         line.is_focused = is_point_in_rect(pos, line.rect_label);
@@ -415,6 +474,8 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
             if (!suppress_hyperlinks && !line.og_line.label_path.empty())
                 tooltip = OptionsGroup::get_url(line.og_line.label_path) +"\n\n";
             tooltip += line.og_line.label_tooltip;
+            if (!hint_text.IsEmpty())
+                tooltip = hint_text + (tooltip.IsEmpty() ? "" : "\n\n") + tooltip;
             break;
         }
 
@@ -460,6 +521,14 @@ void OG_CustomCtrl::OnMotion(wxMouseEvent& event)
 void OG_CustomCtrl::OnLeftDown(wxMouseEvent& event)
 {
     const wxPoint pos = event.GetLogicalPosition(wxClientDC(this));
+
+    // Fork: to the setting that enables a greyed out field. Afterwards, because this window is gone when it is on another page.
+    if (const t_config_option_key opt_id = greyed_out_field_at(ClientToScreen(event.GetPosition())); !opt_id.empty()) {
+        m_hint_field.clear();   // with the settings as they are now
+        if (const GreyedOutHint& hint = greyed_out_hint(opt_id); hint.go)
+            wxGetApp().CallAfter(hint.go);
+        return;
+    }
 
     for (const CtrlLine& line : ctrl_lines) {
         if (line.launch_browser())
@@ -507,6 +576,7 @@ void OG_CustomCtrl::OnLeftDown(wxMouseEvent& event)
 
 void OG_CustomCtrl::OnLeaveWin(wxMouseEvent& event)
 {
+    greyed_out_hint({});
     for (CtrlLine& line : ctrl_lines)
         line.is_focused = false;
 

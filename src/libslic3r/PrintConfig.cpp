@@ -1527,6 +1527,7 @@ void PrintConfigDef::init_fff_params()
     def->category = L("Infill");
     def->tooltip = L("Fill pattern for top infill. This only affects the top visible layer, and not its adjacent solid shells.");
     def->cli = "top-fill-pattern|external-fill-pattern|solid-fill-pattern";
+    // The decorative patterns (is_decorative_infill()) last: the list shows a heading above them.
     def->set_enum<InfillPattern>({
         { "rectilinear",        L("Rectilinear") },
         { "monotonic",          L("Monotonic") },
@@ -2175,6 +2176,7 @@ void PrintConfigDef::init_fff_params()
     def->tooltip = L("Fill pattern for general low-density infill.\n"
                      "Arches: infill only below the tops, for parts that don't need its strength. Straight, evenly spaced lines carry each top, "
                      "further down they draw back to the walls as arches until nothing is left. Best at 3 to 5% with \"Gradual infill under tops\".");
+    // The decorative patterns (is_decorative_infill()) last: the list shows a heading above them.
     def->set_enum<InfillPattern>({
         { "rectilinear",        L("Rectilinear") },
         { "alignedrectilinear", L("Aligned Rectilinear") },
@@ -2187,14 +2189,14 @@ void PrintConfigDef::init_fff_params()
         { "honeycomb",          L("Honeycomb")},
         { "3dhoneycomb",        L("3D Honeycomb")},
         { "gyroid",             L("Gyroid")},
-        { "hilbertcurve",       L("Hilbert Curve")},
-        { "archimedeanchords",  L("Archimedean Chords")},
-        { "octagramspiral",     L("Octagram Spiral")},
         { "adaptivecubic",      L("Adaptive Cubic")},
         { "supportcubic",       L("Support Cubic")},
         { "lightning",          L("Lightning")},
         { "zigzag",             L("Zig Zag")},
-        { "arches",             L("Arches")}
+        { "arches",             L("Arches")},
+        { "hilbertcurve",       L("Hilbert Curve")},
+        { "archimedeanchords",  L("Archimedean Chords")},
+        { "octagramspiral",     L("Octagram Spiral")}
     });
     def->set_default_value(new ConfigOptionEnum<InfillPattern>(ipStars));
 

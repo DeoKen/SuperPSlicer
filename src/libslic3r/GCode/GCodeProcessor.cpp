@@ -222,6 +222,7 @@ void GCodeProcessor::TimeMachine::reset()
     klipper_carry_mcr_start_v2 = 0.0f;
     klipper_carry_cruise_v2 = 0.0f;
     time = 0.0f;
+    part_times.clear();
     stop_times = std::vector<StopTime>();
     curr.reset();
     prev.reset();
@@ -382,7 +383,7 @@ void GCodeProcessor::TimeMachine::plan_klipper()
     }
 }
 
-void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks, float additional_time)
+void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks, float additional_time, size_t current_part)
 {
     // Stock: a single block is not timed. Klipper limits: it is (e.g. one move between two stops).
     if (!enabled || blocks.empty() || (! klipper && blocks.size() < 2))
@@ -410,8 +411,12 @@ void GCodeProcessor::TimeMachine::calculate_time(GCodeProcessorResult& result, P
     for (size_t i = 0; i < n_blocks_process; ++i) {
         const TimeBlock& block = blocks[i];
         float block_time = block.time();
+        // Fork: the time of the move counts for the part it was made for, a wait behind it for what is printed now.
+        add_part_time(block.part, double(block_time));
         if (i + 1 == n_blocks_process) {
+            const float move_time = block_time;
             block_time += additional_time;
+            add_part_time(current_part, double(block_time) - double(move_time));
         }
 
         time += double(block_time);
@@ -581,9 +586,10 @@ void GCodeProcessor::UsedFilaments::reset()
 
     wipe_tower_per_extruder.clear();
     flush_per_extruder.clear();
+    part_volumes.clear();
 }
 
-void GCodeProcessor::UsedFilaments::increase_caches(double extruded_volume, unsigned char extruder_id, double parking_volume, double extra_loading_volume)
+void GCodeProcessor::UsedFilaments::increase_caches(double extruded_volume, unsigned char extruder_id, double parking_volume, double extra_loading_volume, size_t current_part)
 {
     if (extruder_id >= extruder_retracted_volume.size())
         extruder_retracted_volume.resize(extruder_id + 1, parking_volume);
@@ -602,17 +608,20 @@ void GCodeProcessor::UsedFilaments::increase_caches(double extruded_volume, unsi
         color_change_cache += extruded_volume;
         tool_change_cache += extruded_volume;
         role_cache += extruded_volume;
+        add_part_volume(current_part, extruder_id, extruded_volume);
     }
 }
 
 void GCodeProcessor::UsedFilaments::update_flush_per_extruder(
     const double flushed_volume,
-    const unsigned char extruder_id
+    const unsigned char extruder_id,
+    const size_t current_part
 )
 {
     if (flushed_volume > 0.) {
         flush_per_extruder[extruder_id] += flushed_volume;
         volumes_per_extruder[extruder_id] += flushed_volume;
+        add_part_volume(current_part, extruder_id, flushed_volume);
     }
 }
 
@@ -1298,6 +1307,9 @@ void GCodeProcessor::reset()
 
     m_time_processor.reset();
     m_used_filaments.reset();
+    m_part_labels.clear();
+    m_part_labels_count = 0;
+    m_current_part = 0;
 
     m_result.reset();
     m_result.id = ++s_result_id;
@@ -1598,6 +1610,17 @@ void GCodeProcessor::initialize(const std::string& filename)
     m_result.id = ++s_result_id;
 }
 
+void GCodeProcessor::set_part_labels(const std::vector<std::pair<std::string, std::string>>& start_stop_lines)
+{
+    m_part_labels.clear();
+    m_part_labels_count = 0;
+    m_current_part = 0;
+    for (const auto& [start, stop] : start_stop_lines) {
+        m_part_labels[start] = ++m_part_labels_count;
+        m_part_labels[stop]  = 0;
+    }
+}
+
 void GCodeProcessor::process_buffer(const std::string &buffer)
 {
     //FIXME maybe cache GCodeLine gline to be over multiple parse_buffer() invocations.
@@ -1861,6 +1884,11 @@ void GCodeProcessor::process_gcode_line(const GCodeReader::GCodeLine& line, bool
 
     // update start position
     m_start_position = m_end_position;
+
+    // Fork: the parts. All the label lines begin with the same character.
+    if (! m_part_labels.empty() && ! line.raw().empty() && line.raw().front() == m_part_labels.begin()->first.front())
+        if (const auto it = m_part_labels.find(line.raw()); it != m_part_labels.end())
+            m_current_part = it->second;
 
     const std::string_view cmd = line.cmd();
     if (cmd.length() > 1) {
@@ -2874,13 +2902,14 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
 
     if (volume_extruded_filament != 0. && !m_exclude_e) {
         if (m_flushing) {
-            m_used_filaments.update_flush_per_extruder(volume_extruded_filament, m_extruder_id);
+            m_used_filaments.update_flush_per_extruder(volume_extruded_filament, m_extruder_id, m_current_part);
         } else {
             m_used_filaments.increase_caches(
                 volume_extruded_filament,
                 m_extruder_id,
                 area_filament_cross_section * m_parking_position,
-                area_filament_cross_section * m_extra_loading_move
+                area_filament_cross_section * m_extra_loading_move,
+                m_current_part
             );
         }
     }
@@ -2970,6 +2999,7 @@ void GCodeProcessor::process_G1(const std::array<std::optional<double>, 4>& axes
         block.move_id = static_cast<unsigned int>(m_result.moves.size());
         block.remaining_internal_g1_lines = remaining_internal_g1_lines.has_value() ? *remaining_internal_g1_lines : 0;
         block.layer_id = std::max<unsigned int>(1, m_layer_id);
+        block.part = m_current_part;
 
         if (machine.klipper) {
             // Klipper limits (klippy/toolhead.py Move, kinematics/corexy.py and extruder.py check_move()).
@@ -5108,7 +5138,7 @@ void GCodeProcessor::calculate_time(GCodeProcessorResult& result, size_t keep_la
     std::vector<TimeMachine::ActualSpeedMove> actual_speed_moves;
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
         TimeMachine& machine = m_time_processor.machines[i];
-        machine.calculate_time(m_result, static_cast<PrintEstimatedStatistics::ETimeMode>(i), keep_last_n_blocks, additional_time);
+        machine.calculate_time(m_result, static_cast<PrintEstimatedStatistics::ETimeMode>(i), keep_last_n_blocks, additional_time, m_current_part);
         if (static_cast<PrintEstimatedStatistics::ETimeMode>(i) == PrintEstimatedStatistics::ETimeMode::Normal)
             actual_speed_moves = std::move(machine.actual_speed_moves);
     }
@@ -5267,6 +5297,20 @@ void GCodeProcessor::update_estimated_statistics()
     m_result.print_statistics.wipe_tower_per_extruder   = m_used_filaments.wipe_tower_per_extruder;
     m_result.print_statistics.flush_per_extruder        = m_used_filaments.flush_per_extruder;
 
+    // Fork: per part.
+    std::vector<PrintEstimatedStatistics::Part>& parts = m_result.print_statistics.parts;
+    parts.clear();
+    if (m_part_labels_count > 0) {
+        parts.resize(m_part_labels_count + 1);
+        for (size_t mode = 0; mode < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++mode) {
+            const std::vector<double>& times = m_time_processor.machines[mode].part_times;
+            for (size_t i = 0; i < std::min(parts.size(), times.size()); ++i)
+                parts[i].time[mode] = times[i];
+        }
+        for (size_t i = 0; i < std::min(parts.size(), m_used_filaments.part_volumes.size()); ++i)
+            parts[i].volumes_per_extruder = m_used_filaments.part_volumes[i];
+    }
+
     // Compensate for printers extruding more or less than commanded.
     if (m_used_filament_compensation != 1.) {
         PrintEstimatedStatistics& ps = m_result.print_statistics;
@@ -5279,6 +5323,9 @@ void GCodeProcessor::update_estimated_statistics()
             filament.first  *= m_used_filament_compensation;
             filament.second *= m_used_filament_compensation;
         }
+        for (PrintEstimatedStatistics::Part& part : ps.parts)
+            for (auto& [id, v] : part.volumes_per_extruder)
+                v *= m_used_filament_compensation;
     }
 
     // THE FOLLOWING LOGGING IS USED BY EasyPrint !!!

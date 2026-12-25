@@ -187,6 +187,22 @@ int ComboBox::Append(const wxString         &item,
     return int(texts.size()) - 1;
 }
 
+void ComboBox::AppendHeading(const wxString &text)
+{
+    drop.AddHeading(int(texts.size()), text);
+}
+
+void ComboBox::SetItemBitmap(unsigned int n, const wxBitmapBundle &bitmap)
+{
+    if (n >= icons.size()) return;
+    icons[n] = bitmap;
+    drop.Invalidate();
+    if (int(n) == drop.GetSelection()) {
+        SetIcon(bitmap);
+        Refresh();
+    }
+}
+
 int ComboBox::Insert(const wxString& item, 
                      const wxBitmapBundle& bitmap,
                      unsigned int pos)
@@ -209,6 +225,7 @@ void ComboBox::DoClear()
     icons.clear();
     datas.clear();
     types.clear();
+    drop.ClearHeadings();
     drop.Invalidate(true);
     if (GetTextCtrl()->IsShown() || text_off)
         GetTextCtrl()->Clear();

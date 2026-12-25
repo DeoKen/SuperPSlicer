@@ -72,6 +72,10 @@ Contents:
 53. [Arches infill](#53-arches-infill)
 54. [Avoid seams on overhangs](#54-avoid-seams-on-overhangs)
 55. [Seam painting: lines](#55-seam-painting-lines)
+56. [Pattern lists: decorative patterns and pictures](#56-pattern-lists-decorative-patterns-and-pictures)
+57. [Greyed out fields say why](#57-greyed-out-fields-say-why)
+58. [Sliced Info: since the last slice](#58-sliced-info-since-the-last-slice)
+59. [Sliced Info: time and filament per part](#59-sliced-info-time-and-filament-per-part)
 25. [Testing](#testing)
 
 ---
@@ -2791,6 +2795,100 @@ drawing are in `GLGizmoSeam::gizmo_event()`, `update_hover()` and `render_hover(
 **How to test.** `fff_print_tests "[SeamWallLines]"`: lines of a cube (also scaled and mirrored), a ledge, a cone and a cylinder; painting, blocking and
 removing; the seam of a sliced cube is on the painted corner or line for every seam position; no seam on a blocked wall; a thin wall with a
 rounded or chamfered end that leans back in a curve: the line, the blocked area and the sliced seam; the seam stays on one of two painted lines, also with an attractor between them. Manually: seam painting, hover a corner, a rounded edge, a flat side, a round part and a top; click left, right and with Shift; undo; slice and show the seams.
+
+---
+
+## 56. Pattern lists: decorative patterns and pictures
+
+**What it does.** The lists of the infill patterns (sparse, top, bottom) start with the patterns worth using, the decorative ones follow below
+the heading "Decorative". In front of every name is a small picture of the pattern. Nothing is hidden and no setting is added.
+
+- Top and bottom: Rectilinear, Monotonic, Monotonic Lines, Aligned Rectilinear and Concentric; decorative: the other 11.
+- Sparse: only Hilbert Curve, Archimedean Chords and Octagram Spiral are decorative (slow, not stronger, and they don't carry a top better).
+
+Projects and profiles keep the name of a pattern, not its place in the list: older ones open as before. The same lists are used in the
+settings of an object, part or height range.
+
+**How it works.** The order is the one of the settings `fill_pattern` and `top_fill_pattern` in `PrintConfig.cpp`; `is_decorative_infill()`
+(`PrintConfig.hpp`) decides where the heading goes, so a new decorative pattern belongs to the end of the list. A heading
+(`DropDownHeadings` in `Widgets/DropDown.hpp`) has a row of its own, but it is no item: the numbers of the items stay the same and it can't be
+selected. The pictures are `resources/icons/fill_<name>.svg`, a new pattern needs one. In a greyed out box the picture is dimmed
+(`TextInput::render()`).
+
+Also fixed (both stock): the tooltip of the sparse fill pattern named a wrong default value, and a list with more entries than fit could open
+with empty rows below the last one.
+
+**How to test.** `slic3rutils_tests "[PatternLists]"`: decorative patterns at the end, a picture for every pattern, the names are read as before,
+rows and headings. Manually: open the three lists on the Infill page, in light and dark mode, and the fill pattern of an object.
+
+---
+
+## 57. Greyed out fields say why
+
+**What it does.** The tooltip of a greyed out field starts with what it needs, with the value now:
+
+- Bridge acceleration: *Greyed out: needs "Default acceleration" above 0 (now 0).*
+- Detect thin walls: *Greyed out: needs "Perimeter generator" = Classic (now Arachne).*
+- Brim ear max angle: *Greyed out: needs "Brim type" = Outer brim only or Outer and inner brim (now No brim), and "Brim ears" on.*
+
+**A click on the field goes to that setting**, also on another page or in another settings tab; the tooltip says where it is. It works in the
+print, filament and printer settings and in the settings of an object, part or height range. The label of a field shows the same
+tooltip; a click on it still opens the help page. Greyed out buttons say it too, but a click does nothing ("Set ..." for the compatible
+printers, "Apply below setting to other extruders"). Fields without such a rule are as before, also five support settings for resin printers
+that PrusaSlicer always greys out.
+
+Several settings needed at once are all named, and the click goes to the first one that can be changed. If there are several ways to
+enable a field they are joined with "or".
+
+**How it works.** `GUI/GreyedOutFields.cpp`. There is no list of reasons. The rules for greying out are functions of the settings only
+(`ConfigManipulation::toggle_print_fff_options()`, `toggle_filament_fields()`, `toggle_printer_fields()`, moved out of `Tab.cpp` unchanged), so
+`find_greyed_out_reason()` tries them on a copy of the settings: which other value of one setting enables the field, if there is none two
+or three settings together. A new rule explains itself. Which settings a field can depend on is learned once at the start, in the background
+(0.5 s): the rules are tried with random settings, and it is noted what changes what (`find_dependencies()`). Then a tooltip takes a few ms.
+The limit of a number ("above 0") is searched by halving.
+
+A greyed out field gets no mouse events, the window around it does: `OG_CustomCtrl::OnMotion()` and, for fields that are not in such a control
+(object settings, tool change G-code), `OptionsGroup::bind_greyed_out_hints()`. Both also show the tooltip a greyed out button or box has itself.
+
+**How to test.** `slic3rutils_tests "[GreyedOutFields]"`: the texts above, extruders, overrides, and with default and random settings: every greyed
+out field has a reason, and doing what the text says enables it. Manually: point at greyed out fields on every page and click them.
+
+---
+
+## 58. Sliced Info: since the last slice
+
+**What it does.** After slicing again, "Sliced Info" in the sidebar shows what the change did: *Since the last slice: +17m, +6.00 g*. The tooltip
+has the numbers of both slices, with percentages, filament length and cost.
+
+- Compared with the slice before on the same bed, also when slicing starts by itself after a change. Exporting is no new slice.
+- "same time", "same filament" or "no change" if nothing changed. Without a filament density it is in meters.
+- Nothing to compare with after opening another project: at least one object has to be the same.
+- Filament printing only, not in the G-code viewer.
+
+**How it works.** `SliceHistory` (`GUI/SlicedInfoText.cpp`) keeps the totals of the last two slices of every bed; a new slice is recognized by the
+id of its G-code (`GCodeProcessorResult::id`). Shown by `Sidebar::update_sliced_info_sizer()`.
+
+**How to test.** `slic3rutils_tests "[SlicedInfo]"`. Manually: slice, change the fill density, slice again; undo; open another project.
+
+---
+
+## 59. Sliced Info: time and filament per part
+
+**What it does.** With two or more parts on the bed, "Sliced Info" has a table with the time and the filament of each part. The copies of an object
+are one line ("3 x Clip"), their single values and the cost are in the tooltip. The last line, "Everything else", is what belongs to no
+part: skirt, brim, wipe tower, start and end G-code. The lines add up to the total. With more than 12 objects the ones that take the least time
+are one line.
+
+**It needs "Label objects"** (Print Settings > Output options) = Firmware-specific or OctoPrint comments; otherwise a line says so, a click on it goes
+there. The time is the time on this bed: a part printed alone can take longer, because of the minimum layer time.
+
+**How it works.** The estimate (`GCodeProcessor`) adds up time and filament separately between the lines that start and stop an object in the G-code:
+`LabelObjects::instance_lines()` tells it which ones these are (`set_part_labels()`). Nothing is added to the G-code. The results are in
+`PrintStatistics::parts` and `no_part`, with the formulas of the totals.
+
+**How to test.** `fff_print_tests "[PartStatistics]"`: the parts and the rest add up to the total for every firmware and both kinds of
+labels, the filament is the one in the G-code between the labels, a part printed one after the other takes as long as alone, wipe tower, no
+labels. `slic3rutils_tests "[SlicedInfo]"`: the lines. Manually: a plate with several objects and copies.
 
 ---
 

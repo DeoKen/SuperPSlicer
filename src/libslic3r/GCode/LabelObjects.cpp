@@ -197,6 +197,21 @@ bool LabelObjects::has_active_instance() {
     return this->current_instance != nullptr;
 }
 
+std::vector<LabelObjects::InstanceLines> LabelObjects::instance_lines() const
+{
+    std::vector<InstanceLines> out;
+    for (const LabelData& label : m_label_data) {
+        InstanceLines lines{ label.pi, this->start_object(*label.pi, IncludeName::No), this->stop_object(*label.pi) };
+        for (std::string* line : { &lines.start, &lines.stop })
+            while (! line->empty() && line->back() == '\n')
+                line->pop_back();
+        if (lines.start.empty() || lines.stop.empty())
+            return {};
+        out.emplace_back(std::move(lines));
+    }
+    return out;
+}
+
 std::string LabelObjects::all_objects_header() const
 {
     if (m_label_objects_style == LabelObjectsStyle::Disabled)

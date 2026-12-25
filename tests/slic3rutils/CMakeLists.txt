@@ -5,10 +5,17 @@ add_executable(${_TEST_NAME}_tests
     slic3r_version_tests.cpp
     slic3r_arrangejob_tests.cpp
     secretstore_tests.cpp
+    greyed_out_fields_tests.cpp
+    pattern_lists_tests.cpp
+    sliced_info_tests.cpp
     )
 
 # mold linker for successful linking needs also to link TBB library and link it before libslic3r.
 target_link_libraries(${_TEST_NAME}_tests test_common TBB::tbb TBB::tbbmalloc libslic3r_gui libslic3r libseqarrange)
+
+# Fork: the headers of the GUI include the ones of wxWidgets, which only the folder src knows.
+target_include_directories(${_TEST_NAME}_tests PRIVATE $<TARGET_PROPERTY:libslic3r_gui,INCLUDE_DIRECTORIES>)
+target_compile_definitions(${_TEST_NAME}_tests PRIVATE $<TARGET_PROPERTY:libslic3r_gui,COMPILE_DEFINITIONS>)
 
 if (MSVC)
     target_link_libraries(${_TEST_NAME}_tests Setupapi.lib)

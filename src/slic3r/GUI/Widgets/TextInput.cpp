@@ -293,10 +293,19 @@ void TextInput::render(wxDC& dc)
         wxSize szIcon = get_preferred_size(icon, m_parent);
         pt.y = (size.y - szIcon.y) / 2;
 #ifdef __WXGTK3__
-        dc.DrawBitmap(icon.GetBitmap(szIcon), pt);
+        wxBitmap bmp = icon.GetBitmap(szIcon);
 #else
-        dc.DrawBitmap(icon.GetBitmapFor(m_parent), pt);
+        wxBitmap bmp = icon.GetBitmapFor(m_parent);
 #endif
+        // Fork: the picture is greyed out with the text.
+        if (!IsEnabled())
+            if (wxImage img = bmp.ConvertToImage(); img.IsOk() && img.HasAlpha()) {
+                unsigned char* alpha = img.GetAlpha();
+                for (int i = 0; i < img.GetWidth() * img.GetHeight(); ++i)
+                    alpha[i] = (unsigned char)(alpha[i] * 0.35);
+                bmp = wxBitmap(img);
+            }
+        dc.DrawBitmap(bmp, pt);
         pt.x += szIcon.x + 5;
     }
 

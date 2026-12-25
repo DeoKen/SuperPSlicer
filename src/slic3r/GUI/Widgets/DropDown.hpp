@@ -16,10 +16,51 @@
 
 wxDECLARE_EVENT(EVT_DISMISS, wxCommandEvent);
 
+// Fork: headings between the items of a list. A heading has a row of its own, but it is no item: the indices of the items
+// stay the same, and it can't be pointed at or selected.
+class DropDownHeadings
+{
+public:
+    void clear() { m_headings.clear(); }
+    // Added in the order of the list.
+    void add(int before_item, const wxString& text) { m_headings.push_back({ before_item, text }); }
+
+    int  row_count(int item_count) const { return item_count + int(m_headings.size()); }
+    int  row_of_item(int item) const {
+        int row = item;
+        for (const Heading& heading : m_headings)
+            if (heading.before_item <= item)
+                ++row;
+        return row;
+    }
+    // -1 for a heading and outside of the list.
+    int  item_of_row(int row, int item_count) const {
+        if (row < 0 || row >= row_count(item_count) || text_of_row(row) != nullptr)
+            return -1;
+        int item = row;
+        for (size_t i = 0; i < m_headings.size(); ++i)
+            if (m_headings[i].before_item + int(i) < row)
+                --item;
+        return item;
+    }
+    // nullptr for an item.
+    const wxString* text_of_row(int row) const {
+        for (size_t i = 0; i < m_headings.size(); ++i)
+            if (m_headings[i].before_item + int(i) == row)
+                return &m_headings[i].text;
+        return nullptr;
+    }
+
+private:
+    struct Heading { int before_item; wxString text; };
+    std::vector<Heading> m_headings;
+};
+
 class DropDown : public wxPopupTransientWindow
 {
     std::vector<wxString> &       texts;
     std::vector<wxBitmapBundle> & icons;
+    DropDownHeadings              headings;
     bool                          need_sync  = false;
     int                         selection = -1;
     int                         hover_item = -1;
@@ -80,7 +121,11 @@ public:
     void SetUseContentWidth(bool use);
 
     void SetAlignIcon(bool align);
-    
+
+    // Fork: a heading above the item with this index, see DropDownHeadings.
+    void AddHeading(int before_item, const wxString& text);
+    void ClearHeadings();
+
     void Rescale();
 
     bool HasDismissLongTime();
@@ -97,6 +142,10 @@ private:
     void paintNow();
 
     void render(wxDC& dc);
+    void renderHeading(wxDC& dc, const wxRect& row, const wxString& text);
+
+    // Rows of the list: the items and the headings.
+    int  row_count() const { return headings.row_count(int(texts.size())); }
 
     friend class ComboBox;
     void messureSize();

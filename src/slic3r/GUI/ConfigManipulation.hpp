@@ -60,7 +60,8 @@ public:
 
     // FFF print
     void    update_print_fff_config(DynamicPrintConfig* config, const bool is_global_config = false);
-    void    toggle_print_fff_options(DynamicPrintConfig* config);
+    // Fork: works without the app, find_greyed_out_reason() tries it with changed settings.
+    void    toggle_print_fff_options(DynamicPrintConfig* config, const DynamicPrintConfig& filament_config);
 
     // SLA
     void    toggle_print_sla_options(DynamicPrintConfig* config);

@@ -467,7 +467,7 @@ namespace DoExport {
 //            get_time_dhms(result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Stealth)].time) : "N/A";
 //    }
 
-    static void update_print_estimated_stats(const GCodeProcessor& processor, const std::vector<Extruder>& extruders, PrintStatistics& print_statistics)
+    static void update_print_estimated_stats(const GCodeProcessor& processor, const std::vector<Extruder>& extruders, const GCode::LabelObjects& label_objects, PrintStatistics& print_statistics)
     {
         const GCodeProcessorResult& result = processor.get_result();
         print_statistics.normal_print_time_seconds = result.print_statistics.modes[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)].time;
@@ -528,6 +528,37 @@ namespace DoExport {
         print_statistics.filament_stats              = result.print_statistics.volumes_per_extruder;
         print_statistics.flush_stats                 = result.print_statistics.flush_per_extruder;
         print_statistics.wipe_tower_stats            = result.print_statistics.wipe_tower_per_extruder;
+
+        // Fork: the same per part.
+        print_statistics.parts.clear();
+        print_statistics.no_part = PrintStatistics::Part();
+        if (const std::vector<PrintEstimatedStatistics::Part>& parts = result.print_statistics.parts; ! parts.empty()) {
+            auto part_statistics = [&extruders](const PrintEstimatedStatistics::Part& part) {
+                PrintStatistics::Part out;
+                out.normal_print_time = part.time[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal)];
+                out.silent_print_time = part.time[static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Stealth)];
+                for (const auto& [extruder_id, volume] : part.volumes_per_extruder)
+                    if (auto extruder = std::find_if(extruders.begin(), extruders.end(), [id = extruder_id](const Extruder& extr) { return extr.id() == id; });
+                        extruder != extruders.end()) {
+                        const double weight = volume * extruder->filament_density() * 0.001;
+                        out.used_filament += volume / (PI * sqr(0.5 * extruder->filament_diameter()));
+                        out.weight        += weight;
+                        out.cost          += weight * extruder->filament_cost() * 0.001;
+                    }
+                return out;
+            };
+            print_statistics.no_part = part_statistics(parts.front());
+            // The parts are in the order of the labels.
+            const std::vector<GCode::LabelObjects::InstanceLines> labels = label_objects.instance_lines();
+            assert(labels.size() + 1 == parts.size());
+            for (size_t i = 0; i < labels.size() && i + 1 < parts.size(); ++ i) {
+                PrintStatistics::Part part   = part_statistics(parts[i + 1]);
+                const ModelObject    *object = labels[i].instance->model_instance->get_object();
+                part.name      = object->name;
+                part.object_id = object->id();
+                print_statistics.parts.emplace_back(std::move(part));
+            }
+        }
     }
 
     // if any reserved keyword is found, returns a std::vector containing the first MAX_COUNT keywords found
@@ -692,7 +723,7 @@ void GCodeGenerator::do_export(Print* print, const char* path, GCodeProcessorRes
     // Post-process the G-code to update time stamps.
     m_processor.finalize(true);
 //    DoExport::update_print_estimated_times_stats(m_processor, print->m_print_statistics);
-    DoExport::update_print_estimated_stats(m_processor, m_writer.extruders(), print->m_print_statistics);
+    DoExport::update_print_estimated_stats(m_processor, m_writer.extruders(), m_label_objects, print->m_print_statistics);
     if (result != nullptr) {
         *result = std::move(m_processor.extract_result());
         // set the filename to the correct value
@@ -1417,6 +1448,13 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
 
     // Label all objects so printer knows about them since the start.
     m_label_objects.init(print.objects(), print.config().gcode_label_objects, print.config().gcode_flavor);
+    {
+        // Fork: time and filament per part.
+        std::vector<std::pair<std::string, std::string>> part_labels;
+        for (const GCode::LabelObjects::InstanceLines &lines : m_label_objects.instance_lines())
+            part_labels.emplace_back(lines.start, lines.stop);
+        m_processor.set_part_labels(part_labels);
+    }
     file.write(m_label_objects.all_objects_header());
 
     // Update output variables after the extruders were initialized.

@@ -40,6 +40,10 @@ public:
     int Append(const wxString &item, const wxBitmapBundle &bitmap = wxNullBitmap);
     int Append(const wxString &item, const wxBitmapBundle &bitmap, void *clientData);
 
+    // Fork: a heading in the list, above the items appended after it (no item, see DropDownHeadings).
+    void AppendHeading(const wxString &text);
+    void SetItemBitmap(unsigned int n, const wxBitmapBundle &bitmap);
+
     int Insert(const wxString& item, const wxBitmapBundle& bitmap, unsigned int pos);
     int Insert(const wxString& item, const wxBitmapBundle& bitmap,
         unsigned int pos, void* clientData);

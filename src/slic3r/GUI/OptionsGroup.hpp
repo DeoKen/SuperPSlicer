@@ -22,6 +22,7 @@
 #include "libslic3r/PrintConfig.hpp"
 
 #include "Field.hpp"
+#include "GreyedOutFields.hpp"
 #include "I18N.hpp"
 
 // Translate the ifdef 
@@ -138,7 +139,10 @@ public:
     std::function<void(wxWindow* win)> rescale_near_label_widget { nullptr };
 
     std::function<void(const t_config_option_key& opt_key)> edit_custom_gcode { nullptr };
-    
+
+    // Fork: why a field is greyed out, for its tooltip, and what a click on it does. nullptr: no such tooltips in this group.
+    std::function<GreyedOutHint(const t_config_option_key& opt_id)> greyed_out_hint { nullptr };
+
     wxFont			sidetext_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
     wxFont			label_font {wxSystemSettings::GetFont(wxSYS_DEFAULT_GUI_FONT) };
 	int				sidetext_width{ -1 };
@@ -234,6 +238,14 @@ public:
 	const std::map<t_config_option_key, Option>& get_optioms_map() { return m_options; }
 
 	bool				is_activated() { return sizer != nullptr; }
+
+	// Fork: the greyed out field at this point of the screen, empty if there is none. A disabled window gets no mouse events,
+	// the window it is in gets them.
+	t_config_option_key	greyed_out_field_at(const wxPoint& screen_pos) const;
+	// Its tooltip with the hint in front of it.
+	wxString			greyed_out_tooltip(const t_config_option_key& opt_id, const GreyedOutHint& hint) const;
+	// The hints for the fields that are not in an OG_CustomCtrl, which shows its own. window: what the fields are in, not a static box.
+	static void			bind_greyed_out_hints(wxWindow* window, std::function<std::vector<const OptionsGroup*>()> get_groups);
 
 protected:
 	std::map<t_config_option_key, Option>	m_options;

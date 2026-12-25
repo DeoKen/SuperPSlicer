@@ -145,6 +145,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/FrequentlyChangedParameters.hpp
     GUI/Sidebar.cpp
     GUI/Sidebar.hpp
+    GUI/SlicedInfoText.cpp
+    GUI/SlicedInfoText.hpp
     GUI/Plater.cpp
     GUI/Plater.hpp
     GUI/LoadStepDialog.cpp
@@ -183,6 +185,8 @@ set(SLIC3R_GUI_SOURCES
     GUI/Tab.hpp
     GUI/ConfigManipulation.cpp
     GUI/ConfigManipulation.hpp
+    GUI/GreyedOutFields.cpp
+    GUI/GreyedOutFields.hpp
     GUI/Field.cpp
     GUI/Field.hpp
     GUI/OptionsGroup.cpp

@@ -336,6 +336,16 @@ void Tab::create_preset_tab()
     m_page_view->SetScrollbars(1, 20, 1, 2);
     m_hsizer->Add(m_page_view, 1, wxEXPAND | wxLEFT, 5);
 
+    // Fork: why a field is greyed out. Here for the large ones without a label, the others are in an OG_CustomCtrl.
+    prepare_greyed_out_reasons();
+    OptionsGroup::bind_greyed_out_hints(m_page_view, [this]() {
+        std::vector<const OptionsGroup*> groups;
+        if (m_active_page)
+            for (const ConfigOptionsGroupShp& group : m_active_page->m_optgroups)
+                groups.emplace_back(group.get());
+        return groups;
+    });
+
     m_btn_compare_preset->Bind(wxEVT_BUTTON, ([this](wxCommandEvent e) { compare_preset(); }));
     m_btn_save_preset->Bind(wxEVT_BUTTON, ([this](wxCommandEvent e) { save_preset(); }));
     m_btn_rename_preset->Bind(wxEVT_BUTTON, ([this](wxCommandEvent e) { rename_preset(); }));
@@ -1046,6 +1056,21 @@ void Tab::toggle_option(const std::string& opt_key, bool toggle, int opt_index/*
     if (field)
         field->toggle(toggle);
 };
+
+GreyedOutHint Tab::field_hint(const t_config_option_key& opt_id)
+{
+    // The conditions are for all printers or print profiles, not for a list of them.
+    for (const PresetDependencies* deps : { &m_compatible_printers, &m_compatible_prints })
+        if (opt_id == deps->key_condition) {
+            GreyedOutHint hint;
+            const wxString name = "\"" + _(from_u8(print_config_def.get(deps->key_list)->label)) + "\"";
+            hint.text   = format_wxstr(_L("Greyed out: needs %1%."), name + " = " + _L("All")) + "\n" + _L("Click the field to go there.");
+            hint.opt_id = deps->key_list;
+            hint.go     = [this, key = deps->key_list, category = m_active_page->title()]() { activate_option(key, category); };
+            return hint;
+        }
+    return greyed_out_hint(m_type, edited_settings(), opt_id);
+}
 
 // To be called by custom widgets, load a value into a config,
 // update the preset selection boxes (the dirty flags)
@@ -1853,7 +1878,8 @@ void TabPrint::build()
                 wxGetApp().UpdateDarkUI(m_safc_c_ctrl);
                 const wxString c_tooltip = _L("Flow factor = L / (L + c) for a line of length L (mm): c is the extra material at the line "
                     "ends, as a length of line. Entering c writes the model: 0,0, then the formula at 0.2 to 30 mm (4 decimals), then 50,1. "
-                    "Greyed out when the model doesn't follow the formula (edited points or graph); enter a model that does to use it again.");
+                    "Greyed out while the compensation is off, and when the model doesn't follow the formula (edited points or graph): "
+                    "enter a model that does to use it again.");
                 c_label->SetToolTip(c_tooltip);
                 m_safc_c_ctrl->SetToolTip(c_tooltip);
                 m_safc_c_ctrl->Bind(wxEVT_TEXT_ENTER, [this](wxCommandEvent&) { apply_safc_c_field(); });
@@ -2155,7 +2181,7 @@ void TabPrint::toggle_options()
 {
     if (!m_active_page) return;
 
-    m_config_manipulation.toggle_print_fff_options(m_config);
+    m_config_manipulation.toggle_print_fff_options(m_config, m_preset_bundle->filaments.get_edited_preset().config);
     update_safc_c_field();
 }
 
@@ -2370,35 +2396,6 @@ void TabFilament::update_line_with_near_label_widget(ConfigOptionsGroupShp optgr
         field->toggle(is_checked);
 }
 
-std::vector<std::pair<std::string, std::vector<std::string>>> filament_overrides_option_keys {
-    {"Travel lift", {
-        "filament_retract_lift",
-        "filament_travel_ramping_lift",
-        "filament_travel_max_lift",
-        "filament_travel_slope",
-        "filament_travel_lift_before_obstacle",
-        "filament_retract_lift_above",
-        "filament_retract_lift_below"
-    }},
-    {"Retraction", {
-        "filament_retract_length",
-        "filament_retract_speed",
-        "filament_deretract_speed",
-        "filament_retract_restart_extra",
-        "filament_retract_before_travel",
-        "filament_retract_layer_change",
-        "filament_wipe",
-        "filament_retract_before_wipe",
-    }},
-    {"Retraction when tool is disabled", {
-        "filament_retract_length_toolchange",
-        "filament_retract_restart_extra_toolchange"
-    }},
-    {"Seams", {
-        "filament_seam_gap_distance"
-    }}
-};
-
 void TabFilament::add_filament_overrides_page()
 {
     PageShp page = add_options_page(L("Filament Overrides"), "wrench");
@@ -2434,73 +2431,14 @@ void TabFilament::update_filament_overrides_page()
 
     const int extruder_idx = 0; // #ys_FIXME
 
-    const bool have_retract_length = (
-        m_config->option("filament_retract_length")->is_nil()
-        || m_config->opt_float("filament_retract_length", extruder_idx) > 0
-    );
-
-    const bool uses_ramping_lift = (
-        m_config->option("filament_travel_ramping_lift")->is_nil()
-        || m_config->opt_bool("filament_travel_ramping_lift", extruder_idx)
-    );
-
-    const bool is_lifting =  (
-        m_config->option("filament_travel_max_lift")->is_nil()
-        || m_config->opt_float("filament_travel_max_lift", extruder_idx) > 0
-        || m_config->option("filament_retract_lift")->is_nil()
-        || m_config->opt_float("filament_retract_lift", extruder_idx) > 0
-    );
-
     for (const auto&[title, keys] : filament_overrides_option_keys) {
         std::optional<ConfigOptionsGroupShp> optgroup{get_option_group(page, title)};
         if (!optgroup) {
             continue;
         }
 
-        for (const std::string& opt_key : keys) {
-            bool is_checked{true};
-            if (
-                title == "Retraction"
-                && opt_key != "filament_retract_length"
-                && !have_retract_length
-            ) {
-                is_checked = false;
-            }
-
-            if (
-                title == "Travel lift"
-                && uses_ramping_lift
-                && opt_key == "filament_retract_lift"
-                && !m_config->option("filament_travel_ramping_lift")->is_nil()
-                && m_config->opt_bool("filament_travel_ramping_lift", extruder_idx)
-            ) {
-                is_checked = false;
-            }
-
-            if (
-                title == "Travel lift"
-                && !is_lifting
-                && (
-                    opt_key == "filament_retract_lift_above"
-                    || opt_key == "filament_retract_lift_below"
-                )
-            ) {
-                is_checked = false;
-            }
-
-            if (
-                title == "Travel lift"
-                && !uses_ramping_lift
-                && opt_key != "filament_travel_ramping_lift"
-                && opt_key != "filament_retract_lift"
-                && opt_key != "filament_retract_lift_above"
-                && opt_key != "filament_retract_lift_below"
-            ) {
-                is_checked = false;
-            }
-
-            update_line_with_near_label_widget(*optgroup, opt_key, extruder_idx, is_checked);
-        }
+        for (const std::string& opt_key : keys)
+            update_line_with_near_label_widget(*optgroup, opt_key, extruder_idx, filament_override_usable(*m_config, opt_key));
     }
 }
 
@@ -2824,50 +2762,9 @@ void TabFilament::toggle_options()
     if (!m_active_page)
         return;
 
-    if (m_active_page->title() == "Cooling")
-    {
-        bool cooling = m_config->opt_bool("cooling", 0);
-        bool fan_always_on = cooling || m_config->opt_bool("fan_always_on", 0);
-
-        for (auto el : { "fan_below_layer_time", "slowdown_below_layer_time", "min_print_speed", "cooling_slowdown_logic" })
-            toggle_option(el, cooling);
-
-        // default_fan_speed replaces "fan always on" + min_fan_speed when set.
-        const bool has_default_fan_speed = m_config->opt_int("default_fan_speed", 0) >= 0;
-        toggle_option("min_fan_speed", fan_always_on && ! has_default_fan_speed);
-        toggle_option("fan_always_on", ! has_default_fan_speed);
-        // max_fan_speed is only the target of the short layer fan speed-up (CoolingBuffer::apply_layer_cooldown()):
-        // with a default fan speed it needs "enable fan below", without it also "slow down below" sets the fan to max.
-        const bool fan_below      = m_config->opt_int("fan_below_layer_time", 0) > 0;
-        const bool slowdown_below = m_config->opt_int("slowdown_below_layer_time", 0) > 0;
-        toggle_option("max_fan_speed", cooling && (fan_below || (! has_default_fan_speed && slowdown_below)));
-        for (auto el : { "disable_fan_first_layers", "full_fan_speed_layer" })
-            toggle_option(el, fan_always_on || has_default_fan_speed);
-
-        // The dynamic overhang fan speeds replace the overhang perimeters fan speed.
-        const bool dynamic_fan_speeds = m_config->opt_bool("enable_dynamic_fan_speeds", 0);
-        toggle_option("overhangs_dynamic_fan_speed", dynamic_fan_speeds);
-        toggle_option("overhangs_fan_speed", ! dynamic_fan_speeds);
-
-        // The auxiliary fan speed needs the auxiliary fan G-code of the printer.
-        const DynamicPrintConfig &printer_config = m_preset_bundle->printers.get_edited_preset().config;
-        toggle_option("additional_cooling_fan_speed", printer_config.has("auxiliary_fan_gcode") && ! printer_config.opt_string("auxiliary_fan_gcode").empty());
-
-        bool cooling_preserve_perimeters = cooling && static_cast<CoolingSlowdownLogicType>(m_config->option("cooling_slowdown_logic")->getInts().at(0)) == CoolingSlowdownLogicType::ConsistentSurface;
-        toggle_option("cooling_perimeter_transition_distance", cooling_preserve_perimeters);
-    }
-
-    if (m_active_page->title() == "Advanced")
-    {
-        bool multitool_ramming = m_config->opt_bool("filament_multitool_ramming", 0);
-        toggle_option("filament_multitool_ramming_volume", multitool_ramming);
-        toggle_option("filament_multitool_ramming_flow", multitool_ramming);
-
-        // Pressure advance (doc section 46): the value and the adaptive one need pressure advance enabled.
-        const bool pressure_advance = m_config->opt_bool("enable_pressure_advance", 0);
-        toggle_option("pressure_advance", pressure_advance);
-        toggle_option("adaptive_pressure_advance", pressure_advance);
-    }
+    // Only the fields of the active page are found.
+    toggle_filament_fields(*m_config, m_preset_bundle->printers.get_edited_preset().config,
+        [this](const std::string& opt_key, bool enable, int opt_index) { toggle_option(opt_key, enable, opt_index); });
 
     if (m_active_page->title() == "Filament Overrides")
         update_filament_overrides_page();
@@ -3832,8 +3729,14 @@ void TabPrinter::build_extruder_pages(size_t n_before_extruders)
 #endif
             };
 
-            parent->Bind(wxEVT_UPDATE_UI, [this, has_changes](wxUpdateUIEvent& evt) {
-                evt.Enable(m_extruders_count > 1 && has_changes());
+            parent->Bind(wxEVT_UPDATE_UI, [this, has_changes, btn](wxUpdateUIEvent& evt) {
+                const bool enable = m_extruders_count > 1 && has_changes();
+                evt.Enable(enable);
+                // Fork: why it is greyed out.
+                const wxString needs = m_extruders_count > 1 ? _L("a changed setting that is not saved yet") :
+                    "\"" + _L("Extruders") + "\" " + format_wxstr(_L("at least %1%"), 2) + " (" + format_wxstr(_L("now %1%"), 1) + ")";
+                if (const wxString why = enable ? wxString() : format_wxstr(_L("Greyed out: needs %1%."), needs); why != btn->GetToolTipText())
+                    btn->SetToolTip(why);
             }, btn->GetId());
 
             return sizer;
@@ -4046,21 +3949,9 @@ void TabPrinter::toggle_options()
     if (!m_active_page || m_presets->get_edited_preset().printer_technology() == ptSLA)
         return;
 
-    const GCodeFlavor flavor = m_config->option<ConfigOptionEnum<GCodeFlavor>>("gcode_flavor")->value;
-    bool have_multiple_extruders = m_extruders_count > 1;
-    if (m_active_page->title() == "Custom G-code")
-        toggle_option("toolchange_gcode", have_multiple_extruders);
-    if (m_active_page->title() == "General") {
-        toggle_option("single_extruder_multi_material", have_multiple_extruders);
-
-        bool is_marlin_flavor = flavor == gcfMarlinLegacy || flavor == gcfMarlinFirmware;
-        // Disable silent mode for non-marlin firmwares.
-        toggle_option("silent_mode", is_marlin_flavor);
-
-        toggle_option("fan_speedup_overhangs", m_config->opt_float("fan_speedup_time") > 0);
-        // Binary G-code stores the thumbnails in their own blocks.
-        toggle_option("thumbnails_end_file", ! m_config->opt_bool("binary_gcode"));
-    }
+    // Only the fields of the active page are found.
+    toggle_printer_fields(*m_config, m_extruders_count,
+        [this](const std::string& opt_key, bool enable, int opt_index) { toggle_option(opt_key, enable, opt_index); });
 
     wxString extruder_number;
     long val;
@@ -4068,44 +3959,8 @@ void TabPrinter::toggle_options()
         val > 0 && (size_t)val <= m_extruders_count)
     {
         size_t i = size_t(val - 1);
-        bool have_retract_length = m_config->opt_float("retract_length", i) > 0;
-        const bool ramping_lift = m_config->opt_bool("travel_ramping_lift", i);
-        const bool lifts_z = (ramping_lift && m_config->opt_float("travel_max_lift", i) > 0)
-                          || (! ramping_lift && m_config->opt_float("retract_lift", i) > 0);
-
-
-        // when using firmware retraction, firmware decides retraction length
         bool use_firmware_retraction = m_config->opt_bool("use_firmware_retraction");
-        toggle_option("retract_length", !use_firmware_retraction, i);
-
-        toggle_option("retract_lift", ! ramping_lift, i);
-        toggle_option("travel_max_lift", ramping_lift, i);
-        toggle_option("travel_slope", ramping_lift, i);
-
-        // user can customize travel length if we have retraction length or we"re using
-        // firmware retraction
-        toggle_option("retract_before_travel", have_retract_length || use_firmware_retraction, i);
-
-        // user can customize other retraction options if retraction is enabled
-        bool retraction = (have_retract_length || use_firmware_retraction);
-        std::vector<std::string> vec = {  };
-        for (auto el : vec)
-            toggle_option("retract_layer_change", retraction, i);
-
-        // retract lift above / below only applies if using retract lift
-        vec.resize(0);
-        vec = { "retract_lift_above", "retract_lift_below" };
-        for (auto el : vec)
-            toggle_option(el, lifts_z, i);
-
-        // some options only apply when not using firmware retraction
-        vec.resize(0);
-        vec = { "retract_speed", "deretract_speed", "retract_before_wipe", "retract_restart_extra", "wipe" };
-        for (auto el : vec)
-            toggle_option(el, retraction && !use_firmware_retraction, i);
-
         bool wipe = m_config->opt_bool("wipe", i);
-        toggle_option("retract_before_wipe", wipe, i);
 
         if (use_firmware_retraction && wipe) {
             //wxMessageDialog dialog(parent(),
@@ -4126,36 +3981,10 @@ void TabPrinter::toggle_options()
             }
             load_config(new_conf);
         }
-
-        toggle_option("travel_lift_before_obstacle", ramping_lift, i);
-
-        toggle_option("retract_length_toolchange", have_multiple_extruders, i);
-
-        bool toolchange_retraction = m_config->opt_float("retract_length_toolchange", i) > 0;
-        toggle_option("retract_restart_extra_toolchange", have_multiple_extruders && toolchange_retraction, i);
     }
 
-    if (m_active_page->title() == "Machine limits" && m_machine_limits_description_line) {
-        assert(flavor == gcfMarlinLegacy
-            || flavor == gcfMarlinFirmware
-            || flavor == gcfRepRapFirmware
-            || flavor == gcfKlipper);
-		const auto *machine_limits_usage = m_config->option<ConfigOptionEnum<MachineLimitsUsage>>("machine_limits_usage");
-		bool enabled = machine_limits_usage->value != MachineLimitsUsage::Ignore;
-        bool silent_mode = m_config->opt_bool("silent_mode");
-        int  max_field = silent_mode ? 2 : 1;
-    	for (const std::string &opt : Preset::machine_limits_options()) {
-            const bool option_enabled = (opt == "machine_max_junction_deviation") ? flavor == gcfMarlinFirmware && enabled : enabled;
-            if (boost::starts_with(opt, "klipper_")) {
-                toggle_option(opt, enabled);
-                continue;
-            }
-            for (int i = 0; i < max_field; ++ i) {
-                toggle_option(opt, option_enabled, i);
-            }
-        }
-        update_machine_limits_description(machine_limits_usage->value);
-    }
+    if (m_active_page->title() == "Machine limits" && m_machine_limits_description_line)
+        update_machine_limits_description(m_config->option<ConfigOptionEnum<MachineLimitsUsage>>("machine_limits_usage")->value);
 }
 
 void TabPrinter::update()
@@ -5112,6 +4941,16 @@ void Tab::create_line_with_widget(ConfigOptionsGroup* optgroup, const std::strin
     optgroup->append_line(line);
 }
 
+// Fork: the "Set ..." button says why it is greyed out.
+static void enable_set_button(ScalableButton* btn, bool enable)
+{
+    btn->Enable(enable);
+    if (enable)
+        btn->UnsetToolTip();
+    else
+        btn->SetToolTip(format_wxstr(_L("Greyed out: needs %1%."), "\"" + _L("All") + "\" " + _L("off")));
+}
+
 // Return a callback to create a Tab widget to mark the preferences as compatible / incompatible to the current printer.
 wxSizer* Tab::compatible_widget_create(wxWindow* parent, PresetDependencies &deps)
 {
@@ -5130,7 +4969,7 @@ wxSizer* Tab::compatible_widget_create(wxWindow* parent, PresetDependencies &dep
     deps.checkbox->Bind(wxEVT_CHECKBOX, ([this, &deps](wxCommandEvent e)
     {
         const bool is_checked = CheckBox::GetValue(deps.checkbox);
-        deps.btn->Enable(!is_checked);
+        enable_set_button(deps.btn, !is_checked);
         // All printers have been made compatible with this preset.
         if (is_checked)
             this->load_key_value(deps.key_list, std::vector<std::string> {});
@@ -5178,7 +5017,7 @@ wxSizer* Tab::compatible_widget_create(wxWindow* parent, PresetDependencies &dep
                 value.push_back(presets[idx].ToUTF8().data());
             if (value.empty()) {
                 CheckBox::SetValue(deps.checkbox, true);
-                deps.btn->Disable();
+                enable_set_button(deps.btn, false);
             }
             // All depending_presets have been made compatible with this preset.
             this->load_key_value(deps.key_list, value);
@@ -5637,7 +5476,7 @@ void Tab::compatible_widget_reload(PresetDependencies &deps)
         return;
 
     bool has_any = ! m_config->option<ConfigOptionStrings>(deps.key_list)->values.empty();
-    has_any ? deps.btn->Enable() : deps.btn->Disable();
+    enable_set_button(deps.btn, has_any);
     CheckBox::SetValue(deps.checkbox, !has_any);
 
     field->toggle(! has_any);
@@ -5843,6 +5682,9 @@ ConfigOptionsGroupShp Page::new_optgroup(const wxString& title, int noncommon_la
     optgroup->have_sys_config = [tab]() {
         return tab->m_presets->get_selected_preset_parent() != nullptr;
     };
+
+    // Fork: why a field is greyed out, and a click on it goes to the setting that enables it.
+    optgroup->greyed_out_hint = [tab](const t_config_option_key& opt_id) { return tab->field_hint(opt_id); };
 
     optgroup->rescale_extra_column_item = [](wxWindow* win) {
         auto *ctrl = dynamic_cast<wxStaticBitmap*>(win);

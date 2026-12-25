@@ -21,6 +21,7 @@
 #include <string>
 #include <string_view>
 #include <optional>
+#include <unordered_map>
 
 namespace Slic3r {
 
@@ -71,6 +72,16 @@ namespace Slic3r {
         std::map<size_t, double>                                wipe_tower_per_extruder;
         std::map<size_t, double>                                flush_per_extruder;
 
+        // Fork: time and filament per part, see GCodeProcessor::set_part_labels().
+        struct Part
+        {
+            std::array<double, static_cast<size_t>(ETimeMode::Count)> time{}; // s
+            std::map<size_t, double>                                  volumes_per_extruder; // mm3
+        };
+        // Element 0: what belongs to no part (skirt, brim, wipe tower, start and end G-code), then one element per label.
+        // Together they are the total. Empty without labels.
+        std::vector<Part>                                       parts;
+
         std::array<Mode, static_cast<size_t>(ETimeMode::Count)> modes;
 
         PrintEstimatedStatistics() { reset(); }
@@ -86,6 +97,7 @@ namespace Slic3r {
             cost_per_extruder.clear();
             wipe_tower_per_extruder.clear();
             flush_per_extruder.clear();
+            parts.clear();
         }
     };
 
@@ -293,6 +305,8 @@ namespace Slic3r {
             unsigned int g1_line_id{ 0 };
             unsigned int remaining_internal_g1_lines;
             unsigned int layer_id{ 0 };
+            // Fork: index in PrintEstimatedStatistics::parts.
+            unsigned int part{ 0 };
             float distance{ 0.0f }; // mm
             float acceleration{ 0.0f }; // mm/s^2
             float max_entry_speed{ 0.0f }; // mm/s
@@ -391,6 +405,13 @@ namespace Slic3r {
             // We accumulate total print time in doubles to reduce the loss of precision
             // while adding big floating numbers with small float numbers.
             double time; // s
+            // Fork: the same time per part, see PrintEstimatedStatistics::parts.
+            std::vector<double> part_times; // s
+            void add_part_time(size_t part, double value) {
+                if (part_times.size() <= part)
+                    part_times.resize(part + 1, 0.0);
+                part_times[part] += value;
+            }
             struct StopTime
             {
                 unsigned int g1_line_id;
@@ -409,7 +430,7 @@ namespace Slic3r {
 
             void reset();
 
-            void calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks = 0, float additional_time = 0.0f);
+            void calculate_time(GCodeProcessorResult& result, PrintEstimatedStatistics::ETimeMode mode, size_t keep_last_n_blocks = 0, float additional_time = 0.0f, size_t current_part = 0);
             void plan_klipper();
             bool klipper{ false };
         };
@@ -475,11 +496,19 @@ namespace Slic3r {
             double role_cache;
             std::map<GCodeExtrusionRole, std::pair<double, double>> filaments_per_role; // ExtrusionRole -> (m, g)
 
+            // Fork: volumes_per_extruder of each part, see PrintEstimatedStatistics::parts.
+            std::vector<std::map<size_t, double>> part_volumes;
+            void add_part_volume(size_t part, size_t extruder_id, double volume) {
+                if (part_volumes.size() <= part)
+                    part_volumes.resize(part + 1);
+                part_volumes[part][extruder_id] += volume;
+            }
+
             void reset();
 
-            void increase_caches(double extruded_volume, unsigned char extruder_id, double parking_volume, double extra_loading_volume);
+            void increase_caches(double extruded_volume, unsigned char extruder_id, double parking_volume, double extra_loading_volume, size_t current_part);
 
-            void update_flush_per_extruder(double flushed_volume, unsigned char extruder_id);
+            void update_flush_per_extruder(double flushed_volume, unsigned char extruder_id, size_t current_part);
 
             void process_color_change_cache();
             void process_extruder_cache(unsigned char extruder_id);
@@ -637,6 +666,11 @@ namespace Slic3r {
         TimeProcessor m_time_processor;
         UsedFilaments m_used_filaments;
 
+        // Fork: the label lines of the parts and the index in PrintEstimatedStatistics::parts that counts behind each of them.
+        std::unordered_map<std::string, unsigned int> m_part_labels;
+        unsigned int m_part_labels_count{ 0 };
+        unsigned int m_current_part{ 0 };
+
         Print* m_print{ nullptr };
 
         GCodeProcessorResult m_result;
@@ -656,6 +690,11 @@ namespace Slic3r {
         }
         void enable_machine_envelope_processing(bool enabled) { m_time_processor.machine_envelope_processing_enabled = enabled; }
         void reset();
+
+        // Fork: count time and filament per part (PrintEstimatedStatistics::parts). The G-code of a part is between its start and
+        // its stop line, which are the object labels the G-code has anyway (GCode::LabelObjects): nothing is added to the G-code.
+        // To be called after reset(), before the first of these lines.
+        void set_part_labels(const std::vector<std::pair<std::string, std::string>>& start_stop_lines);
 
         const GCodeProcessorResult& get_result() const { return m_result; }
         GCodeProcessorResult&& extract_result() { return std::move(m_result); }

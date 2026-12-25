@@ -8,6 +8,7 @@
 #include <wx/stattext.h>
 #include <wx/settings.h>
 
+#include <chrono>
 #include <map>
 #include <functional>
 
@@ -80,6 +81,17 @@ class OG_CustomCtrl :public wxPanel
     };
 
     std::vector<CtrlLine> ctrl_lines;
+
+    // Fork: the tooltip of a greyed out field says why it is greyed out, a click on it goes to the setting that enables it.
+    // Kept for a second while the mouse stays on the field.
+    t_config_option_key     m_hint_field;
+    std::chrono::steady_clock::time_point m_hint_time;
+    GreyedOutHint           m_hint;
+    const GreyedOutHint&    greyed_out_hint(const t_config_option_key& opt_id);
+    // The field of the line if it has only one and it is greyed out.
+    t_config_option_key     greyed_out_field(const Line& line) const;
+    // The greyed out field at this point of the screen, also the greyed out check box in front of a field.
+    t_config_option_key     greyed_out_field_at(const wxPoint& screen_pos) const;
 
     // Lines with several fields (or forced sub-labels) are laid out in columns shared by the whole group: the n-th
     // sub-label, field and side text of every such line have the same width, so the fields are aligned. Only the fields

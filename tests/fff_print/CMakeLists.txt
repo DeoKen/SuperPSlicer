@@ -52,6 +52,7 @@ add_executable(${_TEST_NAME}_tests
 	test_pressure_calibration.cpp
 	test_percent_value.cpp
 	test_reslice.cpp
+	test_part_statistics.cpp
 	gcode_walk.hpp
     test_infill_above_bridges.cpp
     test_seam_perimeters.cpp

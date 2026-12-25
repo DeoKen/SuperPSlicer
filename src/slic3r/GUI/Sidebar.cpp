@@ -21,10 +21,13 @@
 #include "FrequentlyChangedParameters.hpp"
 #include "Plater.hpp"
 
+#include <array>
 #include <cstddef>
+#include <set>
 #include <string>
 #include <boost/algorithm/string.hpp>
 
+#include <wx/dcclient.h>
 #include <wx/sizer.h>
 #include <wx/stattext.h>
 #include <wx/button.h>
@@ -66,6 +69,7 @@
 #include "MsgDialog.hpp"
 #include "FullSpectrumDialog.hpp"
 #include "MainFrame.hpp"
+#include "SlicedInfoText.hpp"
 
 using Slic3r::Preset;
 using Slic3r::GUI::format_wxstr;
@@ -247,6 +251,7 @@ enum SlicedInfoIdx
     siCost,
     siEstimatedTime,
     siWTNumberOfToolchanges,
+    siSliceChange, // Fork
 
     siCount
 };
@@ -256,9 +261,24 @@ class SlicedInfo : public wxStaticBoxSizer
 public:
     SlicedInfo(wxWindow *parent);
     void SetTextAndShow(SlicedInfoIdx idx, const wxString& text, const wxString& new_label="");
+    void SetToolTip(SlicedInfoIdx idx, const wxString& tooltip);
+
+    // Fork: the table with the time and the filament per part, below the totals. No lines: no table.
+    // needs_labels: instead of the table, what is missing for it.
+    void SetParts(const std::vector<PartLine>& lines, const wxString& unit, bool needs_labels);
+
+    // Fork: to show what changed since the last slice.
+    SliceHistory slice_history;
 
 private:
     std::vector<std::pair<wxStaticText*, wxStaticText*>> info_vec;
+
+    // Name, time, filament. The first row is the header.
+    using PartRow = std::array<wxStaticText*, 3>;
+    PartRow&             part_row(size_t idx);
+    wxFlexGridSizer*     m_parts_sizer { nullptr };
+    std::vector<PartRow> m_part_rows;
+    wxStaticText*        m_needs_labels { nullptr };
 };
 
 SlicedInfo::SlicedInfo(wxWindow *parent) :
@@ -289,8 +309,24 @@ SlicedInfo::SlicedInfo(wxWindow *parent) :
     init_info_label(_L("Cost (money)"));
     init_info_label(_L("Estimated printing time"));
     init_info_label(_L("Number of tool changes"));
+    init_info_label(_L("Since the last slice") + ":");
 
     Add(grid_sizer, 0, wxEXPAND);
+
+    // Each column only as wide as its texts: the names are long.
+    m_parts_sizer = new wxFlexGridSizer(3, 5, 15);
+    Add(m_parts_sizer, 0, wxTOP, 5);
+
+    m_needs_labels = new wxStaticText(parent, wxID_ANY, format_wxstr(_L("Time and filament per part: needs %1%"), "\"" + _L("Label objects") + "\""));
+    m_needs_labels->SetFont(wxGetApp().small_font());
+    m_needs_labels->SetCursor(wxCursor(wxCURSOR_HAND));
+    m_needs_labels->SetToolTip(_L("The parts are counted between the labels in the G-code. \"Label objects\" has to be \"Firmware-specific\" or "
+        "\"OctoPrint comments\".\nClick to go there: Print Settings > Output options."));
+    m_needs_labels->Bind(wxEVT_LEFT_DOWN, [](wxMouseEvent&) {
+        wxGetApp().CallAfter([]() { wxGetApp().jump_to_option("gcode_label_objects", Preset::TYPE_PRINT, L"Output options"); });
+    });
+    Add(m_needs_labels, 0, wxTOP, 5);
+
     this->Show(false);
 }
 
@@ -303,6 +339,52 @@ void SlicedInfo::SetTextAndShow(SlicedInfoIdx idx, const wxString& text, const w
         info_vec[idx].first->SetLabelText(new_label);
     info_vec[idx].first->Show(show);
     info_vec[idx].second->Show(show);
+}
+
+void SlicedInfo::SetToolTip(SlicedInfoIdx idx, const wxString& tooltip)
+{
+    info_vec[idx].first->SetToolTip(tooltip);
+    info_vec[idx].second->SetToolTip(tooltip);
+}
+
+SlicedInfo::PartRow& SlicedInfo::part_row(size_t idx)
+{
+    while (m_part_rows.size() <= idx) {
+        PartRow row;
+        for (wxStaticText*& text : row) {
+            text = new wxStaticText(GetStaticBox()->GetParent(), wxID_ANY, wxEmptyString);
+            text->SetFont(wxGetApp().small_font());
+            m_parts_sizer->Add(text, 0, &text == &row.front() ? 0 : wxALIGN_RIGHT);
+        }
+        m_part_rows.emplace_back(row);
+    }
+    return m_part_rows[idx];
+}
+
+void SlicedInfo::SetParts(const std::vector<PartLine>& lines, const wxString& unit, bool needs_labels)
+{
+    const size_t rows = lines.empty() ? 0 : lines.size() + 1;
+    for (size_t i = 0; i < std::max(rows, m_part_rows.size()); ++i) {
+        PartRow& row = part_row(i);
+        if (i == 0 && rows > 0) {
+            row[0]->SetLabelText(_L("Per part") + ":");
+            row[1]->SetLabelText(_L("Time"));
+            row[2]->SetLabelText(unit);
+        } else if (i < rows) {
+            const PartLine& line = lines[i - 1];
+            // So that the numbers stay visible.
+            wxClientDC dc(row[0]);
+            dc.SetFont(row[0]->GetFont());
+            row[0]->SetLabelText("    - " + wxControl::Ellipsize(line.name, dc, wxELLIPSIZE_MIDDLE, 18 * wxGetApp().em_unit(), wxELLIPSIZE_FLAGS_NONE));
+            row[1]->SetLabelText(line.time);
+            row[2]->SetLabelText(line.filament);
+            for (wxStaticText* text : row)
+                text->SetToolTip(line.tooltip);
+        }
+        for (wxStaticText* text : row)
+            text->Show(i < rows);
+    }
+    m_needs_labels->Show(rows == 0 && needs_labels);
 }
 
 
@@ -1262,6 +1344,8 @@ void Sidebar::update_sliced_info_sizer()
             m_sliced_info->SetTextAndShow(siFilament_mm3, "N/A");
             m_sliced_info->SetTextAndShow(siFilament_g, "N/A");
             m_sliced_info->SetTextAndShow(siWTNumberOfToolchanges, "N/A");
+            m_sliced_info->SetTextAndShow(siSliceChange, "N/A");
+            m_sliced_info->SetParts({}, {}, false);
         }
         else
         {
@@ -1440,6 +1524,25 @@ void Sidebar::update_sliced_info_sizer()
 
             // Hide non-FFF sliced info parameters
             m_sliced_info->SetTextAndShow(siMaterial_unit, "N/A");
+
+            // Fork: what changed since the last slice of this bed, and the numbers per part.
+            std::set<ObjectID> objects;
+            size_t             parts_count = 0;
+            for (const PrintObject* object : m_plater->active_fff_print().objects()) {
+                objects.insert(object->model_object()->id());
+                parts_count += object->instances().size();
+            }
+            const size_t      bed = size_t(s_multiple_beds.get_active_bed());
+            const SliceTotals slice(m_plater->get_gcode_results()[bed].id, objects, ps);
+            // No time: not sliced yet.
+            if (slice.time > 0.)
+                m_sliced_info->slice_history.set(bed, slice);
+            const SliceTotals* previous = slice.time > 0. ? m_sliced_info->slice_history.previous(bed) : nullptr;
+            m_sliced_info->SetTextAndShow(siSliceChange, previous ? slice_change_text(*previous, slice) : wxString("N/A"));
+            if (previous)
+                m_sliced_info->SetToolTip(siSliceChange, slice_change_tooltip(*previous, slice));
+
+            m_sliced_info->SetParts(part_lines(ps), part_lines_unit(ps), slice.time > 0. && ps.parts.empty() && parts_count > 1);
         }
     }
 

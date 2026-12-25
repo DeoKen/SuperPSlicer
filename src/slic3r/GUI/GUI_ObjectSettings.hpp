@@ -18,6 +18,7 @@ class DynamicPrintConfig;
 class ModelConfig;
 namespace GUI {
 class ConfigOptionsGroup;
+struct GreyedOutHint;
 
 class OG_Settings
 {
@@ -49,6 +50,9 @@ class ObjectSettings : public OG_Settings
 
     ScalableBitmap m_bmp_delete;
     ScalableBitmap m_bmp_delete_focus;
+
+    // Fork: why a field is greyed out, see GreyedOutFields.hpp.
+    GreyedOutHint   greyed_out_hint(const std::string& opt_id) const;
 
 public:
     ObjectSettings(wxWindow* parent);

@@ -280,7 +280,7 @@ void ConfigManipulation::update_print_fff_config(DynamicPrintConfig* config, con
     }
 }
 
-void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config)
+void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config, const DynamicPrintConfig& filament_config)
 {
     bool have_perimeters = config->opt_int("perimeters") > 0;
     for (auto el : { "extra_perimeters","extra_perimeters_on_overhangs", "thin_walls", "overhangs",
@@ -296,7 +296,7 @@ void ConfigManipulation::toggle_print_fff_options(DynamicPrintConfig* config)
     toggle_field("overhangs_dynamic_speed", dynamic_overhang_speeds);
     // The overhang threshold: overhang perimeters and the start of the dynamic overhang speed and fan speed graphs (filament).
     bool dynamic_overhang_fan_speeds = false;
-    if (const auto *fan = wxGetApp().preset_bundle->filaments.get_edited_preset().config.option<ConfigOptionBools>("enable_dynamic_fan_speeds"))
+    if (const auto *fan = filament_config.option<ConfigOptionBools>("enable_dynamic_fan_speeds"))
         dynamic_overhang_fan_speeds = std::any_of(fan->values.begin(), fan->values.end(), [](unsigned char v) { return v != 0; });
     toggle_field("overhangs_threshold", have_perimeters && (config->opt_bool("overhangs") || dynamic_overhang_speeds || dynamic_overhang_fan_speeds));
     toggle_field("overhangs_hysteresis", have_perimeters && config->opt_bool("overhangs"));

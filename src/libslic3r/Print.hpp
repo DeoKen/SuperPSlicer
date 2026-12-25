@@ -595,6 +595,23 @@ struct PrintStatistics
     std::map<size_t, double>        wipe_tower_stats;
     std::map<size_t, double>        flush_stats;
 
+    // Fork: time and filament of one printed part, a copy of an object.
+    struct Part
+    {
+        std::string                 name;                       // of the object
+        ObjectID                    object_id;                  // of the ModelObject, the same for all copies of an object
+        double                      normal_print_time { 0. };   // s
+        double                      silent_print_time { 0. };   // s
+        double                      used_filament { 0. };       // mm
+        double                      weight { 0. };              // g
+        double                      cost { 0. };
+    };
+    // The printed parts, sorted by object. They are counted between the object labels of the G-code, so this is empty without
+    // them (gcode_label_objects).
+    std::vector<Part>               parts;
+    // What belongs to no part: skirt, brim, wipe tower, start and end G-code. The total is the sum of this and the parts.
+    Part                            no_part;
+
     // Config with the filled in print statistics.
     DynamicConfig           config() const;
     // Config with the statistics keys populated with placeholder strings.
@@ -622,6 +639,8 @@ struct PrintStatistics
         wipe_tower_stats.clear();
         flush_stats.clear();
         printing_extruders.clear();
+        parts.clear();
+        no_part = Part();
     }
 
     static const std::string FilamentUsedG;

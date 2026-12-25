@@ -72,6 +72,45 @@ ObjectSettings::ObjectSettings(wxWindow* parent) :
 
     m_bmp_delete = ScalableBitmap(parent, "cross");
     m_bmp_delete_focus = ScalableBitmap(parent, "cross_focus");
+
+    // The mouse events of the disabled fields come here: the static boxes around them don't take any.
+    OptionsGroup::bind_greyed_out_hints(parent, [this]() {
+        std::vector<const OptionsGroup*> groups;
+        for (const std::shared_ptr<ConfigOptionsGroup>& group : m_og_settings)
+            groups.emplace_back(group.get());
+        return groups;
+    });
+}
+
+GreyedOutHint ObjectSettings::greyed_out_hint(const std::string& opt_id) const
+{
+    // The settings of the profiles, then those of the object and of its part or height range, as in update_config_values().
+    DynamicPrintConfig config  = edited_settings();
+    const auto*        objects = wxGetApp().obj_list();
+    const auto         item    = objects->GetSelection();
+    if (!item || !objects->GetModel()->IsSettingsItem(item) || !objects->config())
+        return {};
+    if (objects->GetModel()->GetItemType(objects->GetModel()->GetParent(item)) != itObject)
+        if (const int obj_idx = objects->GetModel()->GetObjectIdByItem(item); obj_idx >= 0)
+            config.apply(wxGetApp().model().objects[obj_idx]->config.get(), true);
+    config.apply(objects->config()->get(), true);
+
+    const bool    fff  = wxGetApp().plater()->printer_technology() == ptFFF;
+    GreyedOutHint hint = GUI::greyed_out_hint(fff ? Preset::TYPE_PRINT : Preset::TYPE_SLA_PRINT, config, opt_id);
+    // The setting may be one of the object too.
+    if (hint.go)
+        for (const std::shared_ptr<ConfigOptionsGroup>& group : m_og_settings)
+            if (Field* field = group->get_field(hint.opt_id); field && field->getWindow() && field->getWindow()->IsThisEnabled()) {
+                // Not the page of the print settings.
+                hint.text = hint.text.BeforeLast('\n') + "\n" + _L("Click the field to go there.");
+                hint.go = [this, opt_id = hint.opt_id]() {
+                    for (const std::shared_ptr<ConfigOptionsGroup>& group : m_og_settings)
+                        if (Field* field = group->get_field(opt_id); field && field->getWindow())
+                            field->getWindow()->SetFocus();
+                };
+                break;
+            }
+    return hint;
 }
 
 bool ObjectSettings::update_settings_list()
@@ -126,6 +165,7 @@ bool ObjectSettings::update_settings_list()
             auto optgroup = std::make_shared<ConfigOptionsGroup>(m_og->ctrl_parent(), _(cat.first), config, false, extra_column);
             optgroup->label_width = 15;
             optgroup->sidetext_width = 5;
+            optgroup->greyed_out_hint = [this](const t_config_option_key& opt_id) { return greyed_out_hint(opt_id); };
 
             optgroup->on_change = [this, config](const t_config_option_key& opt_id, const boost::any& value) {
                                     this->update_config_values(config);
@@ -145,7 +185,8 @@ bool ObjectSettings::update_settings_list()
             for (auto& opt : cat.second)
             {
                 Option option = optgroup->get_option(opt);
-                option.opt.width = 12;
+                // Fork: the pattern lists have pictures, the names need the room they have in the settings tabs.
+                option.opt.width = boost::ends_with(opt, "fill_pattern") ? Field::def_width_wider() : 12;
                 if (!option.opt.full_label.empty())
                     option.opt.label = option.opt.full_label;
                 if (is_extruders_cat)
@@ -264,7 +305,7 @@ void ObjectSettings::update_config_values(ModelConfig* config)
     if (printer_technology == ptFFF) 
         config_manipulation.update_print_fff_config(&main_config);
 
-    printer_technology == ptFFF  ?  config_manipulation.toggle_print_fff_options(&main_config) :
+    printer_technology == ptFFF  ?  config_manipulation.toggle_print_fff_options(&main_config, wxGetApp().preset_bundle->filaments.get_edited_preset().config) :
                                     config_manipulation.toggle_print_sla_options(&main_config) ;
 }
 

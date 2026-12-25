@@ -16,6 +16,7 @@
 #include "OG_CustomCtrl.hpp"
 #include "format.hpp"
 
+#include <chrono>
 #include <utility>
 #include <wx/bookctrl.h> // IWYU pragma: keep
 #include <wx/numformatter.h>
@@ -395,6 +396,93 @@ void OptionsGroup::show_field(const t_config_option_key& opt_key, bool show/* = 
         }
         row_shift += cols;
     }
+}
+
+t_config_option_key OptionsGroup::greyed_out_field_at(const wxPoint& screen_pos) const
+{
+    for (const auto& [opt_id, field] : m_fields)
+        if (const wxWindow* win = field ? field->getWindow() : nullptr;
+            win && !win->IsThisEnabled() && win->IsShownOnScreen() && win->GetScreenRect().Contains(screen_pos))
+            return opt_id;
+    return {};
+}
+
+wxString OptionsGroup::greyed_out_tooltip(const t_config_option_key& opt_id, const GreyedOutHint& hint) const
+{
+    Field*         field   = get_field(opt_id);
+    const wxString tooltip = field && field->getWindow() ? field->getWindow()->GetToolTipText() : wxString();
+    return hint.text.IsEmpty() || tooltip.IsEmpty() ? hint.text + tooltip : hint.text + "\n\n" + tooltip;
+}
+
+// The greyed out control at this position: a child of the window or of a frame in it.
+static const wxWindow* greyed_out_child_at(const wxWindow* window, const wxPoint& screen_pos)
+{
+    for (const wxWindow* child : window->GetChildren()) {
+        if (!child->IsShown() || !child->GetScreenRect().Contains(screen_pos))
+            continue;
+        if (!child->IsThisEnabled())
+            return child;
+        if (dynamic_cast<const wxStaticBox*>(child))
+            if (const wxWindow* inner = greyed_out_child_at(child, screen_pos))
+                return inner;
+    }
+    return nullptr;
+}
+
+void OptionsGroup::bind_greyed_out_hints(wxWindow* window, std::function<std::vector<const OptionsGroup*>()> get_groups)
+{
+    // The tooltip shown now: of a field, or of another greyed out control.
+    struct Shown { t_config_option_key opt_id; wxString text; std::function<void()> go; std::chrono::steady_clock::time_point time; };
+    auto shown = std::make_shared<Shown>();
+    auto show = [window, shown](const Shown& next) {
+        *shown = next;
+        if (next.text.IsEmpty())
+            window->UnsetToolTip();
+        else
+            window->SetToolTip(next.text);
+        window->SetCursor(next.go ? wxCursor(wxCURSOR_HAND) : wxNullCursor);
+    };
+    auto reset = [shown, show]() {
+        if (!shown->opt_id.empty() || !shown->text.IsEmpty())
+            show({});
+    };
+    auto update = [window, get_groups, shown, show, reset](const wxPoint& pos, bool click) {
+        const wxPoint screen_pos = window->ClientToScreen(pos);
+        for (const OptionsGroup* group : get_groups())
+            if (group->greyed_out_hint)
+                if (const t_config_option_key opt_id = group->greyed_out_field_at(screen_pos); !opt_id.empty()) {
+                    // Kept for a second, a setting may have changed after that.
+                    const auto now = std::chrono::steady_clock::now();
+                    if (click || opt_id != shown->opt_id || now - shown->time > std::chrono::seconds(1)) {
+                        const GreyedOutHint hint = group->greyed_out_hint(opt_id);
+                        show({ opt_id, group->greyed_out_tooltip(opt_id, hint), hint.go, now });
+                    }
+                    return;
+                }
+        // Another greyed out control with a tooltip of its own.
+        if (const wxWindow* child = greyed_out_child_at(window, screen_pos))
+            if (const wxString text = child->GetToolTipText(); !text.IsEmpty()) {
+                if (text != shown->text)
+                    show({ {}, text, {}, {} });
+                return;
+            }
+        reset();
+    };
+    window->Bind(wxEVT_MOTION, [update](wxMouseEvent& event) {
+        event.Skip();
+        update(event.GetPosition(), false);
+    });
+    window->Bind(wxEVT_LEAVE_WINDOW, [reset](wxMouseEvent& event) {
+        event.Skip();
+        reset();
+    });
+    window->Bind(wxEVT_LEFT_DOWN, [window, update, shown](wxMouseEvent& event) {
+        event.Skip();
+        update(event.GetPosition(), true);
+        // Afterwards: the fields may be gone then.
+        if (shown->go)
+            window->CallAfter(shown->go);
+    });
 }
 
 void OptionsGroup::show_line(const t_config_option_key& opt_key, bool show)

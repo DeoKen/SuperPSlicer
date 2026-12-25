@@ -207,6 +207,18 @@ void DropDown::SetUseContentWidth(bool use)
 
 void DropDown::SetAlignIcon(bool align) { align_icon = align; }
 
+void DropDown::AddHeading(int before_item, const wxString& text)
+{
+    headings.add(before_item, text);
+    need_sync = true;
+}
+
+void DropDown::ClearHeadings()
+{
+    headings.clear();
+    need_sync = true;
+}
+
 void DropDown::Rescale()
 {
     need_sync = true;
@@ -306,14 +318,14 @@ void DropDown::render(wxDC &dc)
 
     // draw hover rectangle
     wxRect rcContent = {{0, offset.y}, rowSize};
-    const int text_size = int(texts.size());
+    const int text_size = row_count();
 
     const bool has_bar = rowSize.y * text_size > size.y;
     if (has_bar)
         rcContent.width -= slider_width;
 
     if (hover_item >= 0 && (states & StateColor::Hovered)) {
-        rcContent.y += rowSize.y * hover_item;
+        rcContent.y += rowSize.y * headings.row_of_item(hover_item);
         if (rcContent.GetBottom() > 0 && rcContent.y < size.y) {
             if (selection == hover_item)
                 dc.SetBrush(wxBrush(selector_background_color.colorForStates(StateColor::Disabled)));
@@ -326,7 +338,7 @@ void DropDown::render(wxDC &dc)
     }
     // draw checked rectangle
     if (selection >= 0 && (selection != hover_item || (states & StateColor::Hovered) == 0)) {
-        rcContent.y += rowSize.y * selection;
+        rcContent.y += rowSize.y * headings.row_of_item(selection);
         if (rcContent.GetBottom() > 0 && rcContent.y < size.y) {
             dc.SetBrush(wxBrush(selector_background_color.colorForStates(StateColor::Disabled)));
             dc.SetPen(wxPen(selector_background_color.colorForStates(states)));
@@ -364,7 +376,7 @@ void DropDown::render(wxDC &dc)
         if (selection >= 0) {
             wxPoint pt = rcContent.GetLeftTop();
             pt.y += (rcContent.height - szBmp.y) / 2;
-            pt.y += rowSize.y * selection;
+            pt.y += rowSize.y * headings.row_of_item(selection);
             if (pt.y + szBmp.y > 0 && pt.y < size.y)
                 dc.DrawBitmap(check_bitmap.get_bitmap(), pt);
         }
@@ -374,6 +386,11 @@ void DropDown::render(wxDC &dc)
     // draw texts & icons
     dc.SetTextForeground(text_color.colorForStates(states));
     for (size_t i = 0; i < texts.size(); ++i) {
+        // Fork: the headings above this item.
+        for (int row = i == 0 ? 0 : headings.row_of_item(int(i) - 1) + 1; row < headings.row_of_item(int(i)); ++row) {
+            renderHeading(dc, rcContent, *headings.text_of_row(row));
+            rcContent.y += rowSize.y;
+        }
         if (rcContent.GetBottom() < 0) {
             rcContent.y += rowSize.y;
             continue;
@@ -418,6 +435,21 @@ void DropDown::render(wxDC &dc)
     }
 }
 
+// Bold, with a line up to the right end: like the frames of the settings.
+void DropDown::renderHeading(wxDC& dc, const wxRect& row, const wxString& text)
+{
+    if (row.GetBottom() < 0 || row.y > GetSize().y)
+        return;
+    dc.SetFont(GetFont().Bold());
+    const wxSize text_size = dc.GetTextExtent(text);
+    dc.DrawText(text, row.x, row.y + (row.height - text_size.y) / 2);
+    dc.SetPen(wxPen(border_color.defaultColor()));
+    const int y = row.y + row.height / 2;
+    if (const int x = row.x + text_size.x + 8; x < row.GetRight() - 5)
+        dc.DrawLine(x, y, row.GetRight() - 5, y);
+    dc.SetFont(GetFont());
+}
+
 void DropDown::messureSize()
 {
     if (!need_sync) return;
@@ -445,15 +477,16 @@ void DropDown::messureSize()
     if (iconSize.x > 0) szContent.x += iconSize.x + (text_off ? 0 : 5);
     if (iconSize.y > szContent.y) szContent.y = iconSize.y;
     szContent.y += items_padding;
-    if (texts.size() > 15) szContent.x += 6;
+    const size_t rows = size_t(row_count());
+    if (rows > 15) szContent.x += 6;
     if (GetParent()) {
         auto x = GetParent()->GetSize().x;
         if (!use_content_width || x > szContent.x)
             szContent.x = x;
     }
     rowSize = szContent;
-    szContent.y *= std::min((size_t)15, texts.size());
-    szContent.y += texts.size() > 15 ? rowSize.y / 2 : 0;
+    szContent.y *= std::min((size_t)15, rows);
+    szContent.y += rows > 15 ? rowSize.y / 2 : 0;
     wxWindow::SetSize(szContent);
 #ifdef __WXGTK__
     // Gtk has a wrapper window for popup widget
@@ -468,11 +501,12 @@ void DropDown::autoPosition()
     wxPoint pos = GetParent()->ClientToScreen(wxPoint(0, -6));
     wxPoint old = GetPosition();
     wxSize size = GetSize();
+    const size_t rows = size_t(row_count());
     Position(pos, {0, GetParent()->GetSize().y + 12});
     if (old != GetPosition()) {
         size = rowSize;
-        size.y *= std::min((size_t)15, texts.size());
-        size.y += texts.size() > 15 ? rowSize.y / 2 : 0;
+        size.y *= std::min((size_t)15, rows);
+        size.y += rows > 15 ? rowSize.y / 2 : 0;
         if (size != GetSize()) {
             wxWindow::SetSize(size);
             offset = wxPoint();
@@ -483,16 +517,18 @@ void DropDown::autoPosition()
         // may exceed
         auto drect = wxDisplay(GetParent()).GetGeometry();
         if (GetPosition().y + size.y + 10 > drect.GetBottom()) {
-            if (use_content_width && texts.size() <= 15) size.x += 6;
+            if (use_content_width && rows <= 15) size.x += 6;
             size.y = drect.GetBottom() - GetPosition().y - 10;
             wxWindow::SetSize(size);
         }
     }
     if (selection >= 0) {
-        if (offset.y + rowSize.y * (selection + 1) > size.y)
-            offset.y = size.y - rowSize.y * (selection + 3);
-        else if (offset.y + rowSize.y * selection < 0)
-            offset.y = -rowSize.y * selection;
+        const int row = headings.row_of_item(selection);
+        if (offset.y + rowSize.y * (row + 1) > size.y)
+            // Fork: not past the end of the list (stock showed empty rows below the last item).
+            offset.y = std::max(size.y - rowSize.y * (row + 3), std::min(0, size.y - rowSize.y * int(rows)));
+        else if (offset.y + rowSize.y * row < 0)
+            offset.y = -rowSize.y * row;
     }
 }
 
@@ -505,7 +541,7 @@ void DropDown::mouseDown(wxMouseEvent& event)
     mouseMove(event);
 
     const wxSize size = GetSize();
-    const int height = rowSize.y * int(texts.size());
+    const int height = rowSize.y * row_count();
     const wxRect rect = { size.x - slider_width, -offset.y * size.y / height, slider_width - 2,
                       size.y * size.y / height };
     slider_grabbed = rect.Contains(event.GetPosition());
@@ -543,7 +579,7 @@ void DropDown::mouseCaptureLost(wxMouseCaptureLostEvent &event)
 void DropDown::mouseMove(wxMouseEvent &event)
 {
     wxPoint pt  = event.GetPosition();
-    int text_size = int(texts.size());
+    int text_size = row_count();
     if (pressedDown) {
         const int height = rowSize.y * text_size;
         const int y_step = slider_grabbed ? -height / GetSize().y : 1;
@@ -562,12 +598,14 @@ void DropDown::mouseMove(wxMouseEvent &event)
         }
     }
     if (!pressedDown || hover_item >= 0) {
-        int hover = (pt.y - offset.y) / rowSize.y;
-        if (hover >= text_size || slider_grabbed) hover = -1;
+        int hover = headings.item_of_row((pt.y - offset.y) / rowSize.y, int(texts.size()));
+        if (slider_grabbed) hover = -1;
         if (hover == hover_item) return;
         hover_item = hover;
         if (hover >= 0)
             SetToolTip(texts[hover]);
+        else
+            UnsetToolTip();
     }
     paintNow();
 }
@@ -578,7 +616,7 @@ void DropDown::mouseWheelMoved(wxMouseEvent &event)
         return;
     auto delta = event.GetWheelRotation() > 0 ? rowSize.y : -rowSize.y;
     wxPoint pt2 = offset + wxPoint{0, slider_step * delta};
-    int text_size = int(texts.size());
+    int text_size = row_count();
     if (pt2.y > 0)
         pt2.y = 0;
     else if (pt2.y + rowSize.y * text_size < GetSize().y)
@@ -588,11 +626,10 @@ void DropDown::mouseWheelMoved(wxMouseEvent &event)
     } else {
         return;
     }
-    int hover = (event.GetPosition().y - offset.y) / rowSize.y;
-    if (hover >= text_size) hover = -1;
+    int hover = headings.item_of_row((event.GetPosition().y - offset.y) / rowSize.y, int(texts.size()));
     if (hover != hover_item) {
         hover_item = hover;
-        if (hover >= 0) SetToolTip(texts[hover]);
+        if (hover >= 0) SetToolTip(texts[hover]); else UnsetToolTip();
     }
     paintNow();
 }

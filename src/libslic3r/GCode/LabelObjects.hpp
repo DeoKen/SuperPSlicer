@@ -33,6 +33,16 @@ public:
 
     bool has_active_instance();
 
+    // Fork: the lines in front of and behind the G-code of each printed instance, without the line end, sorted by object.
+    // Empty when the G-code has no labels (switched off, or the firmware has none). The time and filament per part are counted between them.
+    struct InstanceLines
+    {
+        const PrintInstance* instance;
+        std::string start;
+        std::string stop;
+    };
+    std::vector<InstanceLines> instance_lines() const;
+
 private:
     struct LabelData
     {

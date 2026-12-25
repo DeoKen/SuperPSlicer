@@ -449,6 +449,7 @@ public:
 	boost::any&		get_value() override;
 
     void            msw_rescale() override;
+    void            sys_color_changed() override;
 
 	void			enable() override ;//{ dynamic_cast<wxBitmapComboBox*>(window)->Enable(); };
 	void			disable() override;//{ dynamic_cast<wxBitmapComboBox*>(window)->Disable(); };

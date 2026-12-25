@@ -1048,6 +1048,18 @@ using choice_ctrl = wxComboBox;
 #endif // __WXOSX__
 #endif
 
+// Fork: the lists of the infill patterns show a picture of each one, and a heading above the decorative ones.
+static bool is_infill_pattern_list(const std::string& opt_key)
+{
+    return opt_key == "fill_pattern" || opt_key == "top_fill_pattern" || opt_key == "bottom_fill_pattern";
+}
+
+static wxBitmapBundle infill_pattern_picture(const std::string& pattern)
+{
+    // White or grey lines, depending on the dark mode. Drawn by Stuff/Scripts/Build/pattern_icons.py.
+    return *get_bmp_bundle("fill_" + pattern);
+}
+
 void Choice::BUILD() {
     wxSize size(def_width_wider() * m_em_unit, wxDefaultCoord);
     if (m_opt.height >= 0) size.SetHeight(m_opt.height*m_em_unit);
@@ -1088,6 +1100,17 @@ void Choice::BUILD() {
     if (m_opt.enum_def) {
         if (auto& labels = m_opt.enum_def->labels(); !labels.empty()) {
             bool localized = m_opt.enum_def->has_labels();
+            if (is_infill_pattern_list(m_opt.opt_key)) {
+                temp->GetDropDown().SetAlignIcon(true);
+                bool decorative = false;
+                for (size_t i = 0; i < labels.size(); ++i) {
+                    if (!decorative && is_decorative_infill(InfillPattern(m_opt.enum_def->index_to_enum(int(i))))) {
+                        temp->AppendHeading(_L("Decorative"));
+                        decorative = true;
+                    }
+                    temp->Append(localized ? _(from_u8(labels[i])) : from_u8(labels[i]), infill_pattern_picture(m_opt.enum_def->value(int(i))));
+                }
+            } else
             for (const std::string& el : labels)
                 temp->Append(localized ? _(from_u8(el)) : from_u8(el));
             set_selection();
@@ -1173,12 +1196,13 @@ void Choice::set_selection()
 
     choice_ctrl* field = dynamic_cast<choice_ctrl*>(window);
 	switch (m_opt.type) {
+	// Fork: the position in the list isn't always the number of the value (the tooltip of the sparse infill pattern showed a wrong default).
 	case coEnum:{
-        field->SetSelection(m_opt.default_value->getInt());
+        field->SetSelection(m_opt.enum_def->enum_to_index(m_opt.default_value->getInt()).value_or(0));
 		break;
 	}
 	case coEnums:{
-        field->SetSelection(m_opt.default_value->getInts()[m_opt_idx]);
+        field->SetSelection(m_opt.enum_def->enum_to_index(m_opt.default_value->getInts()[m_opt_idx]).value_or(0));
 		break;
 	}
 	case coFloat:
@@ -1356,6 +1380,16 @@ boost::any& Choice::get_value()
         get_value_by_opt_type(ret_str);
 
 	return m_value;
+}
+
+void Choice::sys_color_changed()
+{
+    Field::sys_color_changed();
+
+    if (m_opt.enum_def && is_infill_pattern_list(m_opt.opt_key))
+        if (choice_ctrl* field = dynamic_cast<choice_ctrl*>(window))
+            for (size_t i = 0; i < m_opt.enum_def->values().size(); ++i)
+                field->SetItemBitmap(unsigned(i), infill_pattern_picture(m_opt.enum_def->value(int(i))));
 }
 
 void Choice::enable()  { dynamic_cast<choice_ctrl*>(window)->Enable(); }
