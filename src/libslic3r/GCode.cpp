@@ -1036,6 +1036,12 @@ static void update_last_xy_from_custom_gcode(const std::string &gcode, std::opti
     }
 }
 
+[[noreturn]] static void throw_keep_out_travel_error()
+{
+    throw Slic3r::SlicingError(_u8L("A travel move has to cross a bed keep-out zone and no way around it was found. "
+                                    "Rearrange the plate or check \"Bed keep-out zones\" in the printer settings."));
+}
+
 std::string GCodeGenerator::keep_out_detour_to(const Vec2d &to, const std::string &comment)
 {
     std::string gcode;
@@ -1053,8 +1059,7 @@ std::string GCodeGenerator::keep_out_detour_to(const Vec2d &to, const std::strin
         return gcode;
     Polyline rerouted;
     if (! m_bed_keep_out.reroute(path, rerouted))
-        throw Slic3r::SlicingError(_u8L("A travel move has to cross a bed keep-out zone and no way around it was found. "
-                                        "Rearrange the plate or check \"Bed keep-out zones\" in the printer settings."));
+        throw_keep_out_travel_error();
     for (size_t i = 1; i + 1 < rerouted.size(); ++ i)
         gcode += m_writer.travel_to_xy(unscaled<double>(rerouted.points[i]), comment);
     return gcode;
@@ -1539,8 +1544,7 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
                 DynamicConfig config;
                 config.set_key_value("aux_fan_speed", new ConfigOptionInt(speed));
                 std::string gcode = this->placeholder_parser_process("auxiliary_fan_gcode", print.config().auxiliary_fan_gcode.value, extruder_id, &config, false);
-                if (! gcode.empty() && gcode.back() != '\n')
-                    gcode += '\n';
+                check_add_eol(gcode);
                 aux_fan_gcode.emplace(speed, std::move(gcode));
             };
             render(0, initial_extruder_id);
@@ -3609,25 +3613,21 @@ std::string GCodeGenerator::change_layer(
 // acceleration the parent feature actually gets.
 double GCodeGenerator::feature_acceleration(const ExtrusionRole role) const
 {
-    const double default_acceleration = default_acceleration_value(m_config);
-    auto resolve = [this](const ConfigOptionFloatOrPercent &opt, const double base) {
-        return opt.percent ? base * opt.value / 100. : opt.value;
-    };
-    // All the percentages are of the default acceleration (user, 2026-10-24; SuperSlicer: of a parent feature).
+    // All the percentages are of the default acceleration (SuperSlicer: of a parent feature).
     if (role == ExtrusionRole::GapFill)
-        return resolve(m_config.gap_fill_acceleration, default_acceleration);
+        return this->acceleration(m_config.gap_fill_acceleration);
     if (role == ExtrusionRole::SupportMaterial)
-        return resolve(m_config.support_material_acceleration, default_acceleration);
+        return this->acceleration(m_config.support_material_acceleration);
     if (role == ExtrusionRole::SupportMaterialInterface) {
         // 0 = the support acceleration, which is the default acceleration if not set either.
-        const double a = resolve(m_config.support_material_interface_acceleration, default_acceleration);
-        return a > 0 ? a : resolve(m_config.support_material_acceleration, default_acceleration);
+        const double a = this->acceleration(m_config.support_material_interface_acceleration);
+        return a > 0 ? a : this->acceleration(m_config.support_material_acceleration);
     }
     // At 0 the stock logic below applies (solid infill acceleration for ironing).
     if (role == ExtrusionRole::Ironing)
-        return resolve(m_config.ironing_acceleration, default_acceleration);
+        return this->acceleration(m_config.ironing_acceleration);
     if (role.is_skirt())
-        return resolve(m_config.brim_acceleration, default_acceleration);
+        return this->acceleration(m_config.brim_acceleration);
     return 0.;
 }
 
@@ -3877,8 +3877,7 @@ double GCodeGenerator::small_perimeter_speed(const ExtrusionEntity &perimeter) c
 double GCodeGenerator::brim_speed() const
 {
     const double support_speed = m_config.support_material_speed.value;
-    const ConfigOptionFloatOrPercent &opt = m_config.brim_speed;
-    const double speed = opt.percent ? support_speed * opt.value / 100. : opt.value;
+    const double speed         = m_config.brim_speed.get_abs_value(support_speed);
     return speed > 0 ? speed : support_speed;
 }
 
@@ -3950,12 +3949,6 @@ static void check_bed_keep_out(const Print &print, const BedKeepOut &keep_out)
     }
 }
 
-// Extrusion role carried by the _FEATURE_FAN_START / _FEATURE_FAN_END markers, which let the CoolingBuffer apply a per-feature fan speed.
-static GCodeExtrusionRole feature_fan_role(const ExtrusionRole role)
-{
-    return extrusion_role_to_gcode_extrusion_role(role);
-}
-
 std::string GCodeGenerator::extrude_smooth_path(
     const GCode::SmoothPath &smooth_path,
     const bool is_loop,
@@ -3985,14 +3978,15 @@ std::string GCodeGenerator::extrude_smooth_path(
         const auto next_el_it = next(el_it);
 
         // By default, GCodeGenerator::_extrude() emit markers _FEATURE_FAN_START, _FEATURE_FAN_END and _RESET_FAN_SPEED for every extrusion.
+        // The markers carry the extrusion role, the CoolingBuffer applies the fan speed of that feature.
         // Together with split extrusions because of different ExtrusionAttributes, this could flood g-code with those markers and then
         // produce an unnecessary number of duplicity M106.
         // To prevent this, we control when each marker should be emitted by EmitModifiers, which allows determining when a feature starts and ends,
         // even when it is split into several extrusions.
-        const GCodeExtrusionRole fan_role = feature_fan_role(el_it->path_attributes.role);
+        const GCodeExtrusionRole fan_role = extrusion_role_to_gcode_extrusion_role(el_it->path_attributes.role);
         if (fan_role != GCodeExtrusionRole::None) {
             emit_modifiers.emit_feature_fan_start = fan_role != last_fan_role;
-            emit_modifiers.emit_feature_fan_end   = next_el_it == smooth_path.end() || feature_fan_role(next_el_it->path_attributes.role) != fan_role;
+            emit_modifiers.emit_feature_fan_end   = next_el_it == smooth_path.end() || extrusion_role_to_gcode_extrusion_role(next_el_it->path_attributes.role) != fan_role;
         } else {
             emit_modifiers.emit_feature_fan_start = false;
             emit_modifiers.emit_feature_fan_end   = false;
@@ -4053,8 +4047,7 @@ std::string GCodeGenerator::region_gcode(const PrintRegion &region)
     config.set_key_value("layer_num", new ConfigOptionInt(m_layer_index));
     config.set_key_value("layer_z",   new ConfigOptionFloat(m_last_layer_z));
     std::string gcode = this->placeholder_parser_process("region_gcode", region_gcode, m_writer.extruder()->id(), &config);
-    if (! gcode.empty() && gcode.back() != '\n')
-        gcode += '\n';
+    check_add_eol(gcode);
     if (m_calibration_group_printing) {
         if (gcode == m_last_region_gcode)
             return {};
@@ -4375,8 +4368,7 @@ std::string GCodeGenerator::_extrude(
             config.set_key_value("last_extrusion_role",     new ConfigOptionString(gcode_extrusion_role_to_string(m_last_feature_gcode_role)));
             config.set_key_value("previous_extrusion_role", new ConfigOptionString(gcode_extrusion_role_to_string(m_last_feature_gcode_role)));
             gcode += this->placeholder_parser_process("feature_gcode", m_config.feature_gcode.value, m_writer.extruder()->id(), &config);
-            if (! gcode.empty() && gcode.back() != '\n')
-                gcode += '\n';
+            check_add_eol(gcode);
         }
         m_last_feature_gcode_role = role;
     }
@@ -4541,7 +4533,7 @@ std::string GCodeGenerator::_extrude(
 
     std::string cooling_marker_setspeed_comments;
     if (m_enable_cooling_markers) {
-        if (const GCodeExtrusionRole fan_role = feature_fan_role(path_attr.role); fan_role != GCodeExtrusionRole::None && emit_modifiers.emit_feature_fan_start)
+        if (const GCodeExtrusionRole fan_role = extrusion_role_to_gcode_extrusion_role(path_attr.role); fan_role != GCodeExtrusionRole::None && emit_modifiers.emit_feature_fan_start)
             gcode += ";_FEATURE_FAN_START" + std::to_string(int(fan_role)) + "\n";
         // Bridges are not slowed down by the cooling logic.
         if (! path_attr.role.is_bridge())
@@ -4670,7 +4662,7 @@ std::string GCodeGenerator::_extrude(
     if (m_enable_cooling_markers) {
         if (! path_attr.role.is_bridge())
             gcode += ";_EXTRUDE_END\n";
-        if (const GCodeExtrusionRole fan_role = feature_fan_role(path_attr.role); fan_role != GCodeExtrusionRole::None && emit_modifiers.emit_feature_fan_end)
+        if (const GCodeExtrusionRole fan_role = extrusion_role_to_gcode_extrusion_role(path_attr.role); fan_role != GCodeExtrusionRole::None && emit_modifiers.emit_feature_fan_end)
             gcode += ";_FEATURE_FAN_END" + std::to_string(int(fan_role)) + "\n";
     }
 
@@ -4831,8 +4823,7 @@ Polyline GCodeGenerator::generate_travel_xy_path(
         in_bed.translate(scaled_origin);
         Polyline rerouted;
         if (! this->m_bed_keep_out.reroute(in_bed, rerouted))
-            throw Slic3r::SlicingError(_u8L("A travel move has to cross a bed keep-out zone and no way around it was found. "
-                                            "Rearrange the plate or check \"Bed keep-out zones\" in the printer settings."));
+            throw_keep_out_travel_error();
         rerouted.translate(- scaled_origin);
         xy_path = std::move(rerouted);
     }
