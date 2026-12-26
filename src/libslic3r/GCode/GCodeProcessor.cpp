@@ -4268,6 +4268,15 @@ void GCodeProcessor::post_process()
         return std::string(line_M73);
     };
 
+    // Fork: Klipper takes decimals in P and ignores the times (R, C): M73 with the progress only, in steps of 0.1 % (doc section 60).
+    const bool klipper_progress = m_flavor == gcfKlipper;
+    auto format_line_M73_klipper = [](int permille) {
+        std::string line = "M73 P" + std::to_string(permille / 10);
+        if (permille % 10 != 0)
+            line += "." + std::to_string(permille % 10);
+        return line + "\n";
+    };
+
     auto format_line_M73_stop_int = [](const std::string& mask, int time) {
         char line_M73[64];
         sprintf(line_M73, mask.c_str(), std::to_string(time).c_str());
@@ -4291,6 +4300,9 @@ void GCodeProcessor::post_process()
     for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
         last_exported_main[i] = { 0, time_in_minutes(m_time_processor.machines[i].time) };
     }
+
+    // Klipper: last exported progress in 0.1 %
+    int last_exported_permille = 0;
 
     // keeps track of last exported remaining time to next printer stop
     std::array<int, static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count)> last_exported_stop;
@@ -4602,7 +4614,11 @@ void GCodeProcessor::post_process()
             line = line.substr(1);
             if (m_time_processor.export_remaining_time_enabled &&
                 (line == reserved_tag(ETags::First_Line_M73_Placeholder) || line == reserved_tag(ETags::Last_Line_M73_Placeholder))) {
-                for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
+                if (klipper_progress) {
+                    export_lines.append_line(format_line_M73_klipper((line == reserved_tag(ETags::First_Line_M73_Placeholder)) ? 0 : 1000));
+                    processed = true;
+                }
+                else for (size_t i = 0; i < static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Count); ++i) {
                     const TimeMachine& machine = m_time_processor.machines[i];
                     if (machine.enabled) {
                         // export pair <percent, remaining time>
@@ -4703,8 +4719,9 @@ void GCodeProcessor::post_process()
     auto process_line_G1 = [this,
         // Lambdas, mostly for string formatting, all with an empty capture block.
         time_in_minutes, format_time_float, format_line_M73_main, format_line_M73_stop_int, format_line_M73_stop_float, time_in_last_minute,
+        klipper_progress, format_line_M73_klipper,
         // Caches, to be modified
-        &g1_times_cache_it, &last_exported_main, &last_exported_stop,
+        &g1_times_cache_it, &last_exported_main, &last_exported_stop, &last_exported_permille,
         &export_lines]
         (const size_t g1_lines_counter) {
         if (m_time_processor.export_remaining_time_enabled) {
@@ -4717,6 +4734,14 @@ void GCodeProcessor::post_process()
                     while (it != machine.g1_times_cache.end() && it->id < g1_lines_counter)
                         ++it;
                     if (it != machine.g1_times_cache.end() && it->id == g1_lines_counter) {
+                        if (klipper_progress) {
+                            const int to_export_permille = int(1000.0f * it->elapsed_time / machine.time);
+                            if (i == static_cast<size_t>(PrintEstimatedStatistics::ETimeMode::Normal) && last_exported_permille != to_export_permille) {
+                                export_lines.append_line(format_line_M73_klipper(to_export_permille));
+                                last_exported_permille = to_export_permille;
+                            }
+                            continue;
+                        }
                         std::pair<int, int> to_export_main = { int(100.0f * it->elapsed_time / machine.time),
                                                                 time_in_minutes(machine.time - it->elapsed_time) };
                         if (last_exported_main[i] != to_export_main) {

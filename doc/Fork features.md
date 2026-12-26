@@ -76,6 +76,7 @@ Contents:
 57. [Greyed out fields say why](#57-greyed-out-fields-say-why)
 58. [Sliced Info: since the last slice](#58-sliced-info-since-the-last-slice)
 59. [Sliced Info: time and filament per part](#59-sliced-info-time-and-filament-per-part)
+60. [Klipper: progress in steps of 0.1 %](#60-klipper-progress-in-steps-of-01-)
 25. [Testing](#testing)
 
 ---
@@ -2601,7 +2602,7 @@ adds 1130, before 28430. No gap over 0.3 mm2 in either. All surfaces together ta
 G-code. Until the first `M73`, printers show the position in the file: the progress went up while heating and purging and then
 back to 0 %. No setting of its own.
 
-**When.** With "Supports remaining times" (`remaining_times`): stock's first line `M73 P0 R<minutes>` moved from the end of the
+**When.** With "Supports remaining times" (`remaining_times`): stock's first line `M73 P0 R<minutes>` (Klipper: `M73 P0`, section 60) moved from the end of the
 header to the top. Without it, if the custom start, filament start, before layer change or after layer change G-code contains
 `M73` (comments don't count): `M73 P0`. Otherwise the G-code is unchanged. The end G-code alone doesn't count: the progress
 would stay at 0 % for the whole print.
@@ -2896,6 +2897,24 @@ there. The time is the time on this bed: a part printed alone can take longer, b
 **How to test.** `fff_print_tests "[PartStatistics]"`: the parts and the rest add up to the total for every firmware and both kinds of
 labels, the filament is the one in the G-code between the labels, a part printed one after the other takes as long as alone, wipe tower, no
 labels. `slic3rutils_tests "[SlicedInfo]"`: the lines. Manually: a plate with several objects and copies.
+
+---
+
+## 60. Klipper: progress in steps of 0.1 %
+
+**What it does.** With the Klipper flavor and "Supports remaining times" (`remaining_times`, stock, off by default), the progress is written as
+`M73 P42.3`: whenever the estimated time reaches the next 0.1 %, also in the middle of a layer. Stock writes whole percents and the remaining
+minutes. The remaining time (`R`) and the time to the next stop (`C`) are left out, Klipper ignores them. The first line is `M73 P0`, the last
+one `M73 P100`. No setting of its own; other flavors, and G-code without `remaining_times`, are unchanged.
+
+Remove `M73` from the layer change G-code when turning it on, otherwise the progress jumps between the two.
+
+**How it works.** `GCodeProcessor::post_process()`, `format_line_M73_klipper`: at most one line after a G0 to G3 move, about 1000 lines per print. The
+time is the one of the Klipper planner (section 15), so its limits have to match `printer.cfg`. Heating in `PRINT_START`, pauses and a
+speed factor changed during the print are not known to it. Klipper reads ahead: the progress is a second or two early.
+
+**How to test.** No automatic test yet. Slice with the Klipper flavor and `remaining_times`: `M73 P0`, then rising values in steps of 0.1 without
+`R`, `M73 P100` at the end.
 
 ---
 
