@@ -4072,8 +4072,13 @@ std::string GCodeGenerator::extrude_infill_ranges(
         if (!infill_range.items.empty()) {
             this->m_config.apply(infill_range.region->config());
             gcode += this->region_gcode(*infill_range.region);
+            // Many short lines end at the corners of the tiles: a wipe back over them pulls them off the bed.
+            const InfillPattern pattern = infill_range.region->config().bottom_fill_pattern;
+            const bool          no_wipe = this->on_first_layer() && (is_tiled_infill(pattern) || pattern == ipFermatSpiral);
             for (const GCode::SmoothPath &path : infill_range.items) {
                 gcode += this->extrude_smooth_path(path, false, comment, -1.0);
+                if (no_wipe)
+                    m_wipe.reset_path();
             }
         }
     }

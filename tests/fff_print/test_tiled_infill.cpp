@@ -416,6 +416,57 @@ TEST_CASE("Tiled infill: the outline closes the gaps between the tiles", "[Tiled
     }
 }
 
+TEST_CASE("Tiled infill: the outline ends where the lines of the tile start", "[TiledInfill][TileCorners]") {
+    // Lines of the outline followed by the lines of a tile, and those of them ending within 1.5 mm of their start.
+    size_t tiles = 0, near_start = 0;
+    for (const auto &[shape_name, shape] : shapes()) {
+        const Filled filled = fill_tiles(ipPenrose, shape, 12., true);
+        for (size_t i = 1; i < filled.polylines.size(); ++ i)
+            if (filled.spacings[i - 1] == line_spacing && filled.spacings[i] != line_spacing) {
+                ++ tiles;
+                near_start += (filled.polylines[i].first_point() - filled.polylines[i - 1].last_point()).cast<double>().norm() < scale_(1.5);
+            }
+    }
+    INFO(near_start << " of " << tiles);
+    REQUIRE(tiles > 50);
+    CHECK(double(near_start) > 0.4 * double(tiles));
+}
+
+TEST_CASE("Decorative infill: no wipe over the first layer", "[TiledInfill][FermatSpiral][TileCorners]") {
+    // Wipes over the solid infill on the first and on the other layers.
+    const auto wipes = [](const std::string &pattern) {
+        const std::string gcode = Test::slice({ TestMesh::cube_20x20x20 }, DynamicPrintConfig::full_print_config_with({
+            { "top_fill_pattern", pattern }, { "bottom_fill_pattern", pattern }, { "solid_infill_tile_size", 6 }, { "wipe", "1" },
+            { "retract_length", "2" }, { "retract_before_travel", "1" }, { "gcode_comments", 1 }
+        }));
+        std::pair<size_t, size_t> out { 0, 0 };
+        // A wipe at the end of a layer comes after the layer change.
+        size_t             layer = 0, next_layer = 0;
+        bool               solid = false;
+        std::istringstream stream(gcode);
+        for (std::string line; std::getline(stream, line);)
+            if (line.rfind(";LAYER_CHANGE", 0) == 0)
+                ++ next_layer;
+            else if (line.rfind(";TYPE:", 0) == 0) {
+                solid = line.find("olid infill") != std::string::npos;
+                layer = next_layer;
+            } else if (solid && line.rfind(";WIPE_START", 0) == 0)
+                ++ (layer == 1 ? out.first : out.second);
+        return out;
+    };
+    std::vector<std::string> names { "fermatspiral" };
+    for (const auto &[name, pattern] : patterns)
+        names.emplace_back(name);
+    for (const std::string &name : names) {
+        const auto [first, others] = wipes(name);
+        INFO(name << ": " << first << " wipes on the first layer, " << others << " on the others");
+        CHECK(first == 0);
+        CHECK(others > 0);
+    }
+    // The other patterns wipe as before.
+    CHECK(wipes("monotonic").first > 0);
+}
+
 TEST_CASE("Tiled infill: the outline follows the borders of the tiles", "[TiledInfill]") {
     for (const auto &[name, pattern] : patterns) {
         if (pattern == ipFishScales)

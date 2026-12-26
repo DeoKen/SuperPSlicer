@@ -744,7 +744,7 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
     Point last = get_extents(surface->expolygon).min;
     // The outline around each tile is printed before its lines, except for the parts printed with its neighbors.
     std::vector<std::pair<Polyline, BoundingBox>> outline_printed;
-    auto print_outline = [&](const Polylines &borders) {
+    auto print_outline = [&](const Polylines &borders, const Point *next) {
         BoundingBox bbox = get_extents(borders);
         bbox.offset(line_spacing_scaled);
         Polylines printed;
@@ -761,8 +761,11 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
             for (size_t i = 0; i < lines.size(); ++ i) {
                 // A closed line may start at any of its points.
                 const bool closed = lines[i].first_point() == lines[i].last_point();
+                // The last one ends where the lines of the tile start, if possible: no retraction and wipe at the corner.
+                const bool   to_next = next != nullptr && lines.size() == 1;
+                const Point &target  = to_next ? *next : last;
                 for (size_t j = 0; j < lines[i].size(); j += closed ? 1 : lines[i].size() - 1)
-                    if (const double d2 = (lines[i].points[j] - last).cast<double>().squaredNorm(); d2 < best_d2) {
+                    if (const double d2 = ((to_next && ! closed ? lines[i].points[lines[i].size() - 1 - j] : lines[i].points[j]) - target).cast<double>().squaredNorm(); d2 < best_d2) {
                         best_d2 = d2;
                         best    = i;
                         start   = j;
@@ -792,7 +795,7 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
             }
         FilledTile &tile = filled[best];
         if (! tile.borders.empty())
-            print_outline(tile.borders);
+            print_outline(tile.borders, tile.parts.empty() ? nullptr : &tile.first_point());
         for (FilledPart &part : tile.parts) {
             last = part.polylines.back().last_point();
             m_polyline_spacings.insert(m_polyline_spacings.end(), part.polylines.size(), part.spacing);

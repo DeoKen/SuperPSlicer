@@ -2529,6 +2529,12 @@ is a single line, ending at the side of the lines it meets. The lines of the til
 turns close the pinhole (`outline_overlap()`: 0.07 mm for 0.4 mm lines at 0.2 mm layers, more for slanted lines, up to 0.35 of a line; none for lines
 parallel to it). An outline without this overlap leaves nearly all the gaps. Lines at less than 10 degrees to the longest such
 border are turned parallel to it (Voronoi Shards), otherwise a gap several mm long is left next to it.
+The last line of the outline ends as close as possible to the start of the lines of the tile: fewer retractions at the corners (first layer of a
+real lid with Penrose: 379 instead of 452, a tray with Fish Scales: 47 instead of 55).
+
+No wipe on the first layer (`GCodeGenerator::extrude_infill_ranges()`), with these patterns and Fermat Spiral as bottom pattern: most tiles end in
+short lines at a corner, and "Wipe while retracting" went back over them and pulled them off the bed (344 of 666 lines on the lid). The filament is
+retracted in place instead. The other layers and patterns wipe as before.
 The borders are clipped segment by segment (`clip_borders()`): Clipper can return the points of an open line in the wrong order when it
 starts with a horizontal segment, which printed a slanted line across a tile.
 Measured on a 57 x 37 mm surface, 0.4 mm lines, 0.2 mm layers, 12 mm tiles (gaps between the tiles, not at the walls; plastic compared with no outline):
@@ -2547,7 +2553,8 @@ Measured on a 57 x 37 mm surface, 0.4 mm lines, 0.2 mm layers, 12 mm tiles (gaps
 diamonds have the right shape, and neighbors never the same direction; printed and uncovered area within 3 % of
 Monotonic (small Penrose diamonds: 5 %) on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); the
 outline lies on the borders of the tiles (except at most 1.5 % of it, in pieces under 2 mm, where strips at the edge are split), leaves less than
-half of the gap area and none in Basket Weave and Herringbone on the rectangle; same on every layer; directions in the G-code. The outline and Penrose are not test-printed yet.
+half of the gap area and none in Basket Weave and Herringbone on the rectangle; same on every layer; directions in the G-code. `[TileCorners]`: the
+outline ends where the lines of the tile start; no wipe on the first layer, but on the others and with Monotonic. The outline and Penrose are not test-printed yet.
 
 ---
 
@@ -2576,7 +2583,7 @@ One line consists of pieces of different width. The gaps they leave, up to two l
 the gap fill between perimeters (more travel moves there). These may be narrower than the layer height, also as the gap fill. What the
 medial axis leaves out (places slightly wider than two lines, short ones, round ones with many corners) is filled in a second step, with
 no more plastic than the gap takes. Offsets very rarely reach outside of the surface by rounding, that is cut off. Small area flow
-compensation does not apply.
+compensation does not apply. No wipe on the first layer (section 48).
 
 **How to test.** `fff_print_tests "[FermatSpiral]"`: printed area within 3 % of the surface, no gap over 1.5 mm2, one line for at
 least 90 % of the length, which winds in over at least 80 % of half of the loops and does not cross itself; at most 4 jogs (turns to one
