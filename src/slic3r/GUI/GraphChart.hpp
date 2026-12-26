@@ -35,7 +35,6 @@ public:
     void set_type(GraphData::GraphType type) { m_type = type; recalculate_line(); }
     GraphData::GraphType get_type() const { return m_type; }
 
-    bool            has_selected_point() const { return m_clicked >= 0; }
     wxPoint2DDouble get_selected_point_position() const { return m_clicked >= 0 ? m_buttons[m_clicked].get_pos() : wxPoint2DDouble(); }
     void            set_selected_point_position(wxPoint2DDouble new_pos);
     // Called when the selected point changes or moves, with nullopt when no point is selected.

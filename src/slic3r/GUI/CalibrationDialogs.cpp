@@ -52,6 +52,25 @@
 namespace Slic3r {
 namespace GUI {
 
+// The text of a number field, with a decimal point.
+static wxString number_text(wxWindow *field)
+{
+    wxString str;
+    if (auto *combo = dynamic_cast<wxComboBox*>(field))
+        str = combo->GetValue();
+    else if (auto *text = dynamic_cast<wxTextCtrl*>(field))
+        str = text->GetValue();
+    str.Replace(",", ".");
+    str.Trim(true).Trim(false);
+    return str;
+}
+
+// A number of a field without an error message (the live estimate of the calibration dialog).
+static bool quiet_number(wxWindow *field, double &value)
+{
+    return number_text(field).ToCDouble(&value);
+}
+
 // ------------------------------------------------------------------------------------------------------------------------
 // CalibrationDialog
 // ------------------------------------------------------------------------------------------------------------------------
@@ -129,18 +148,11 @@ void CalibrationDialog::finish_layout(const wxString &ok_label)
 
 bool CalibrationDialog::get_number(wxWindow *field, const wxString &label, double &value)
 {
-    wxString str;
-    if (auto *combo = dynamic_cast<wxComboBox*>(field))
-        str = combo->GetValue();
-    else if (auto *text = dynamic_cast<wxTextCtrl*>(field))
-        str = text->GetValue();
-    str.Replace(",", ".");
-    str.Trim(true).Trim(false);
-    if (! str.ToCDouble(&value)) {
-        show_error(this, format_wxstr(_L("%1%: \"%2%\" is not a number."), label, str));
-        return false;
-    }
-    return true;
+    const wxString str = number_text(field);
+    if (str.ToCDouble(&value))
+        return true;
+    show_error(this, format_wxstr(_L("%1%: \"%2%\" is not a number."), label, str));
+    return false;
 }
 
 void CalibrationDialog::on_dpi_changed(const wxRect &)
@@ -816,45 +828,6 @@ static wxString number_list(const std::vector<double> &values)
     for (double v : values)
         out += (out.empty() ? "" : ", ") + wxString::FromCDouble(v);
     return out;
-}
-
-// A list of numbers separated by commas, semicolons or spaces (a decimal point only). False and an error message if a value
-// isn't a number above 0.
-static bool parse_number_list(wxWindow *parent, const wxString &label, const wxString &text, std::vector<double> &values)
-{
-    values.clear();
-    wxString str = text;
-    str.Replace(";", " ");
-    str.Replace(",", " ");
-    for (wxString token : wxSplit(str, ' ', '\0')) {
-        token.Trim(true).Trim(false);
-        if (token.empty())
-            continue;
-        double value;
-        if (! token.ToCDouble(&value) || value <= 0.) {
-            show_error(parent, format_wxstr(_L("%1%: \"%2%\" is not a number above 0."), label, token));
-            return false;
-        }
-        values.emplace_back(value);
-    }
-    if (values.empty()) {
-        show_error(parent, format_wxstr(_L("%1%: at least one value."), label));
-        return false;
-    }
-    return true;
-}
-
-// A number of a field without an error message (the live estimate of the calibration dialog).
-static bool quiet_number(wxWindow *field, double &value)
-{
-    wxString str;
-    if (auto *combo = dynamic_cast<wxComboBox*>(field))
-        str = combo->GetValue();
-    else if (auto *text = dynamic_cast<wxTextCtrl*>(field))
-        str = text->GetValue();
-    str.Replace(",", ".");
-    str.Trim(true).Trim(false);
-    return str.ToCDouble(&value);
 }
 
 // Numbers separated by commas, semicolons or spaces, all above 0; false if one isn't (empty: true, none).
