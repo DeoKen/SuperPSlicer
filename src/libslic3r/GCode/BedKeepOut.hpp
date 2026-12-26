@@ -1,6 +1,7 @@
 #ifndef slic3r_GCode_BedKeepOut_hpp_
 #define slic3r_GCode_BedKeepOut_hpp_
 
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -11,6 +12,8 @@
 #include "../Polyline.hpp"
 
 namespace Slic3r {
+
+class Print;
 
 // Rectangles of the bed the toolhead cannot reach at any height (bed_keep_out_zones), for example the front
 // corners taken by the stepper mounts of an AWD Voron.
@@ -68,6 +71,11 @@ private:
     std::vector<BoundingBoxf> m_obstacles;
     std::vector<Vec2d>        m_obstacle_corners;
 };
+
+// Refuse the job (SlicingError) when something has to be printed inside a zone: extrusions cannot be rerouted.
+void check_bed_keep_out(const Print &print, const BedKeepOut &keep_out);
+// Track the last absolute XY position a custom G-code moves the toolhead to. Relative moves (G91) make it unknown.
+void update_last_xy_from_custom_gcode(const std::string &gcode, std::optional<Vec2d> &last_xy);
 
 } // namespace Slic3r
 

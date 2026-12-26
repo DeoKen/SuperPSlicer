@@ -239,6 +239,10 @@ set(SLIC3R_SOURCES
     GCode/AvoidCrossingPerimeters.cpp
     GCode/BedKeepOut.cpp
     GCode/BedKeepOut.hpp
+    GCode/CalibrationGroupOrder.cpp
+    GCode/CalibrationGroupOrder.hpp
+    GCode/SeamNotch.cpp
+    GCode/SeamNotch.hpp
     GCode/PressureAdvancePattern.cpp
     GCode/PressureAdvancePattern.hpp
     GCode/FanMover.cpp
@@ -360,6 +364,9 @@ set(SLIC3R_SOURCES
     PrintConfig.hpp
     PrintObject.cpp
     PrintObjectSlice.cpp
+    OverhangsCut.cpp
+    OverhangsCut.hpp
+    FloatingHoleBridges.cpp
     PrintRegion.cpp
     PointGrid.hpp
     PNGReadWrite.hpp

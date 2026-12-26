@@ -7,6 +7,13 @@
 #include <boost/algorithm/string.hpp>
 
 #include "../ClipperUtils.hpp"
+#include "../Exception.hpp"
+#include "../ExtrusionEntityCollection.hpp"
+#include "../Geometry.hpp"
+#include "../I18N.hpp"
+#include "../Layer.hpp"
+#include "../Print.hpp"
+#include "../format.hpp"
 
 namespace Slic3r {
 
@@ -262,6 +269,112 @@ bool BedKeepOut::reroute(const Polyline &in, Polyline &out) const
         out.points.emplace_back(in.points[i]);
     }
     return true;
+}
+
+// Track the last absolute XY position a custom G-code moves the toolhead to. Relative moves (G91) make it unknown.
+void update_last_xy_from_custom_gcode(const std::string &gcode, std::optional<Vec2d> &last_xy)
+{
+    bool relative = false;
+    std::istringstream in(gcode);
+    std::string line;
+    while (std::getline(in, line)) {
+        const std::string code = boost::trim_copy(line.substr(0, line.find(';')));
+        if (code.empty())
+            continue;
+        if (boost::istarts_with(code, "G91") && (code.size() == 3 || ! std::isdigit(code[3]))) {
+            relative = true;
+            last_xy.reset();
+        } else if (boost::istarts_with(code, "G90") && (code.size() == 3 || ! std::isdigit(code[3]))) {
+            relative = false;
+        } else if (! relative && (boost::istarts_with(code, "G0") || boost::istarts_with(code, "G1") ||
+                                  boost::istarts_with(code, "G2") || boost::istarts_with(code, "G3")) &&
+                   (code.size() == 2 || code[2] == ' ')) {
+            std::optional<double> x, y;
+            std::istringstream words(code.substr(2));
+            std::string word;
+            while (words >> word)
+                if (word.size() > 1 && (word[0] == 'X' || word[0] == 'x'))
+                    x = std::atof(word.c_str() + 1);
+                else if (word.size() > 1 && (word[0] == 'Y' || word[0] == 'y'))
+                    y = std::atof(word.c_str() + 1);
+            if (x || y) {
+                if (! last_xy && ! (x && y))
+                    continue;   // only one axis of an unknown position
+                Vec2d p = last_xy ? *last_xy : Vec2d::Zero();
+                if (x) p.x() = *x;
+                if (y) p.y() = *y;
+                last_xy = p;
+            }
+        }
+    }
+}
+
+// Refuse the job when something has to be printed inside a bed keep-out zone: extrusions cannot be rerouted.
+// Tests what is actually printed (layer outlines, support, skirt, brim, wipe tower), not convex hulls.
+void check_bed_keep_out(const Print &print, const BedKeepOut &keep_out)
+{
+    auto refuse = [](const std::string &what) {
+        throw Slic3r::SlicingError(Slic3r::format(_u8L("%1% reaches into a bed keep-out zone and cannot be printed. "
+                                               "Move it away from the zone or check \"Bed keep-out zones\" in the printer settings."), what));
+    };
+    auto intersects = [&keep_out](const ExtrusionEntityCollection &collection, const Point &shift) {
+        for (const ExtrusionEntity *ee : collection.flatten().entities)
+            if (keep_out.intersects(ee->as_polyline(), shift))
+                return true;
+        return false;
+    };
+    // Scaled zones for the cheap bounding box rejects. Support and its base may extend past the object's bounding box.
+    const coord_t margin = scaled<coord_t>(10.);
+    std::vector<BoundingBox> zones;
+    for (const BoundingBoxf &z : keep_out.zones())
+        zones.emplace_back(Point::new_scale(z.min.x(), z.min.y()), Point::new_scale(z.max.x(), z.max.y()));
+    auto near_zone = [&zones](const BoundingBox &bbox) {
+        for (const BoundingBox &z : zones)
+            if (z.overlap(bbox))
+                return true;
+        return false;
+    };
+
+    for (const PrintObject *object : print.objects())
+        for (const PrintInstance &instance : object->instances()) {
+            BoundingBox bbox = object->bounding_box();
+            bbox.translate(instance.shift);
+            bbox.offset(margin);
+            if (! near_zone(bbox))
+                continue;
+            const std::string name = object->model_object()->name;
+            for (const Layer *layer : object->layers()) {
+                BoundingBox layer_bbox = get_extents(layer->lslices);
+                if (! layer_bbox.defined)
+                    continue;
+                layer_bbox.translate(instance.shift);
+                if (near_zone(layer_bbox)) {
+                    ExPolygons slices = layer->lslices;
+                    for (ExPolygon &expoly : slices)
+                        expoly.translate(instance.shift);
+                    if (keep_out.intersects(slices))
+                        refuse(Slic3r::format(_u8L("Object \"%1%\""), name));
+                }
+            }
+            for (const SupportLayer *layer : object->support_layers())
+                if (intersects(layer->support_fills, instance.shift))
+                    refuse(Slic3r::format(_u8L("The support of object \"%1%\""), name));
+        }
+    // Skirt and brim are in bed coordinates.
+    if (intersects(print.skirt(), Point(0, 0)))
+        refuse(_u8L("The skirt"));
+    if (intersects(print.brim(), Point(0, 0)))
+        refuse(_u8L("The brim"));
+    if (print.has_wipe_tower()) {
+        const WipeTowerData &wt = print.wipe_tower_data();
+        const double b = wt.brim_width;
+        Polygon footprint { Point::new_scale(-b, -b), Point::new_scale(wt.width + b, -b),
+                            Point::new_scale(wt.width + b, wt.depth + b), Point::new_scale(-b, wt.depth + b) };
+        footprint.rotate(Geometry::deg2rad(wt.rotation_angle));
+        footprint.translate(Point::new_scale(wt.position.x(), wt.position.y()));
+        if (keep_out.intersects(ExPolygons{ ExPolygon(footprint) }))
+            refuse(_u8L("The wipe tower"));
+    }
 }
 
 } // namespace Slic3r

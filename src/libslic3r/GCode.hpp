@@ -374,6 +374,11 @@ private:
     );
 
     std::string travel_to_first_position(const Vec3crd& point, const double from_z, const ExtrusionRole role, const std::function<std::string()>& insert_gcode);
+    // Set up the fork's G-code features at the start of an export.
+    void        init_adaptive_pa(Print &print);
+    void        init_bed_keep_out(const Print &print);
+    void        init_auxiliary_fan_gcode(const Print &print, const ToolOrdering &tool_ordering, unsigned int initial_extruder_id);
+    void        init_seam_placer(Print &print, const std::function<void()> &throw_if_canceled);
     // Travel waypoints around the bed keep-out zones for a direct move to `to` (G-code coordinates), starting at the
     // last known position or, if unknown, at the last XY a custom G-code moved to. Empty if no detour is needed.
     std::string keep_out_detour_to(const Vec2d &to, const std::string &comment);

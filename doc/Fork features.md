@@ -420,7 +420,7 @@ into the wall instead of sticking out. All sizes default to 0 (off), so stock ou
 
 Seam notch and the scarf seam both reshape the seam: setting both is refused (error when slicing), pick one.
 
-**How it works.** `seam_notch()` in `GCode.cpp`, applied in `extrude_perimeters()` to external perimeter loops after the
+**How it works.** `GCode::seam_notch()` in `GCode/SeamNotch.cpp`, applied in `extrude_perimeters()` to external perimeter loops after the
 seam is placed (and after the seam gap clipping). As SuperSlicer:
 - round = more than 8 points and convex (SuperSlicer's roundness check is very loose: ellipses pass too);
 - `notch_length = 2 * depth`; loops shorter than `4 * depth` are skipped; the depth is capped at half the width;
@@ -2008,7 +2008,7 @@ a 10 mm horizontal hole as cut: the layers, the material of the model cut away (
 the round hole of the model (dashed), from the layer height, the nozzle and these options (approximate: the slicer works
 on the real outlines), with the slope per layer, the width of the flat top and how many layers the hole gets taller.
 
-**How it works.** `PrintObject::apply_overhangs_cut()` (`PrintObjectSlice.cpp`), a port of SuperSlicer 2.7.63
+**How it works.** `PrintObject::apply_overhangs_cut()` (`OverhangsCut.cpp`), a port of SuperSlicer 2.7.63
 `PrintObject::_max_overhang_threshold()`, called in `PrintObject::slice()` right after `slice_volumes()` (so after the XY
 and hole size compensations). Layer by layer from the bottom (each layer uses the already cut layer below): supported
 area = layer ∩ layer below; for each region with a max slope, the unsupported part wider than a nozzle goes through
@@ -2181,7 +2181,7 @@ shows the layers for M3 / M5 / M8 / 20 mm holes and N = 2 / 3 / 4 / 6, with the 
   (the widest X mm, at Z mm)...", with the option's name. Width = the largest width of the hole over the directions; the
   1.6 mm test hole gives none (user, 2026-10-30: warn above about 2 mm).
 
-**How it works.** `PrintObject::apply_floating_hole_bridges()` (`PrintObjectSlice.cpp`), in `PrintObject::slice()` after
+**How it works.** `PrintObject::apply_floating_hole_bridges()` (`FloatingHoleBridges.cpp`), in `PrintObject::slice()` after
 `slice_volumes()` and before the overhangs cut, and again after the cut (when it ran) for the holes the cut itself left
 floating: the cut widens the last steps of a countersink printed from below, so its screw hole starts over a void of about
 9 mm (user's screenshot 2026-10-30: that hole had no bridge layers). Holes found by the first pass are skipped; one warning
@@ -2271,7 +2271,7 @@ feature). Step 1 of the port (user, 2026-11-01): the calibration and the model s
     `generate_custom_gcodes`): 41 commands per layer for 41 chevrons instead of 123 (wall 1 of every chevron, then wall 2...).
     The walls are one object each (Ellis' lines overlap a little and overlapping parts of one object clip each other); the
     hidden object setting `calibration_print_group` (set by the calibrations only, one number per test) makes
-    `GCodeGenerator::process_layer()` print the objects of a group island by island: each island of the first object, then
+    `GCodeGenerator::process_layer()` print the objects of a group island by island (`GCode/CalibrationGroupOrder.cpp`): each island of the first object, then
     the nearest island of each other one. The islands of the first object are taken in a row along the axis they spread on
     (the chevrons stand along Y: the lowest value first), the same direction on every layer (user 2026-11-06: PrusaSlicer's
     island order, chained from the first point of each outline, skipped chevrons and came back to them; alternating the

@@ -30,7 +30,9 @@
 #include "Exception.hpp"
 #include "ExtrusionEntity.hpp"
 #include "Geometry/ConvexHull.hpp"
+#include "libslic3r/GCode/CalibrationGroupOrder.hpp"
 #include "libslic3r/GCode/LabelObjects.hpp"
+#include "libslic3r/GCode/SeamNotch.hpp"
 #include "libslic3r/PressureCalibration.hpp"
 #include "libslic3r/GCode/PrintExtents.hpp"
 #include "libslic3r/GCode/Thumbnails.hpp"
@@ -996,46 +998,6 @@ static inline std::optional<std::string> find_M84(const std::string &gcode) {
     return std::nullopt;
 }
 
-static void check_bed_keep_out(const Print &print, const BedKeepOut &keep_out);
-
-// Track the last absolute XY position a custom G-code moves the toolhead to. Relative moves (G91) make it unknown.
-static void update_last_xy_from_custom_gcode(const std::string &gcode, std::optional<Vec2d> &last_xy)
-{
-    bool relative = false;
-    std::istringstream in(gcode);
-    std::string line;
-    while (std::getline(in, line)) {
-        const std::string code = boost::trim_copy(line.substr(0, line.find(';')));
-        if (code.empty())
-            continue;
-        if (boost::istarts_with(code, "G91") && (code.size() == 3 || ! std::isdigit(code[3]))) {
-            relative = true;
-            last_xy.reset();
-        } else if (boost::istarts_with(code, "G90") && (code.size() == 3 || ! std::isdigit(code[3]))) {
-            relative = false;
-        } else if (! relative && (boost::istarts_with(code, "G0") || boost::istarts_with(code, "G1") ||
-                                  boost::istarts_with(code, "G2") || boost::istarts_with(code, "G3")) &&
-                   (code.size() == 2 || code[2] == ' ')) {
-            std::optional<double> x, y;
-            std::istringstream words(code.substr(2));
-            std::string word;
-            while (words >> word)
-                if (word.size() > 1 && (word[0] == 'X' || word[0] == 'x'))
-                    x = std::atof(word.c_str() + 1);
-                else if (word.size() > 1 && (word[0] == 'Y' || word[0] == 'y'))
-                    y = std::atof(word.c_str() + 1);
-            if (x || y) {
-                if (! last_xy && ! (x && y))
-                    continue;   // only one axis of an unknown position
-                Vec2d p = last_xy ? *last_xy : Vec2d::Zero();
-                if (x) p.x() = *x;
-                if (y) p.y() = *y;
-                last_xy = p;
-            }
-        }
-    }
-}
-
 [[noreturn]] static void throw_keep_out_travel_error()
 {
     throw Slic3r::SlicingError(_u8L("A travel move has to cross a bed keep-out zone and no way around it was found. "
@@ -1142,6 +1104,120 @@ static bool custom_gcode_has_m73(const PrintConfig &config)
     };
     return has_m73(config.start_gcode.value) || has_m73(config.before_layer_gcode.value) || has_m73(config.layer_gcode.value) ||
         std::any_of(config.start_filament_gcode.values.begin(), config.start_filament_gcode.values.end(), has_m73);
+}
+
+// Adaptive pressure advance (doc section 46): Klipper, not in spiral vase mode (as OrcaSlicer).
+void GCodeGenerator::init_adaptive_pa(Print &print)
+{
+    m_adaptive_pa.reset();
+    m_adaptive_pa_mm3_per_mm  = 0.;
+    m_adaptive_pa_tag_pending = false;
+    m_adaptive_pa_last_role   = GCodeExtrusionRole::None;
+    if (const PrintConfig &config = print.config(); config.gcode_flavor.value == gcfKlipper && ! config.spiral_vase.value) {
+        std::vector<AdaptivePAProcessor::Extruder> extruders(config.nozzle_diameter.size());
+        const std::vector<unsigned int>            used = print.extruders();
+        bool                                       any  = false;
+        for (size_t i = 0; i < extruders.size(); ++ i) {
+            if (! config.enable_pressure_advance.get_at(i))
+                continue;
+            extruders[i].static_pa = config.pressure_advance.get_at(i);
+            if (! config.adaptive_pressure_advance.get_at(i))
+                continue;
+            const double nozzle = config.nozzle_diameter.get_at(i);
+            std::string  error  = extruders[i].model.parse(adaptive_pa_model_for_nozzle(config.adaptive_pressure_advance_model.get_at(i), nozzle));
+            if (error.empty() && ! extruders[i].model.valid())
+                error = Slic3r::format(_u8L("no measurements for the %1% mm nozzle"), nozzle);
+            if (! error.empty()) {
+                if (std::find(used.begin(), used.end(), unsigned(i)) != used.end())
+                    print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
+                        Slic3r::format(_u8L("Adaptive pressure advance of extruder %1%: %2%. Its pressure advance stays %3%."),
+                                       i + 1, error, extruders[i].static_pa));
+                continue;
+            }
+            extruders[i].adaptive = true;
+            any = true;
+        }
+        if (any)
+            m_adaptive_pa = std::make_unique<AdaptivePAProcessor>(std::move(extruders), config.gcode_comments.value);
+    }
+}
+
+// Bed keep-out zones: travels are routed around them, anything printed inside refuses the job.
+void GCodeGenerator::init_bed_keep_out(const Print &print)
+{
+    std::vector<BoundingBoxf> zones;
+    std::string               error;
+    if (! BedKeepOut::parse(print.config().bed_keep_out_zones.value, zones, &error))
+        throw Slic3r::SlicingError(error);
+    this->m_bed_keep_out.init(zones, BoundingBoxf(print.config().bed_shape.values));
+    this->m_custom_gcode_last_xy.reset();
+    this->m_last_feature_gcode_role = GCodeExtrusionRole::None;
+    if (this->m_bed_keep_out.is_active())
+        check_bed_keep_out(print, this->m_bed_keep_out);
+}
+
+// Top of the highest layer (object, support or raft) of the whole print.
+static double total_print_height(const Print &print)
+{
+    double height = 0.;
+    for (const PrintObject *object : print.objects()) {
+        if (! object->layers().empty())
+            height = std::max(height, object->layers().back()->print_z);
+        if (! object->support_layers().empty())
+            height = std::max(height, object->support_layers().back()->print_z);
+    }
+    return height;
+}
+
+// Auxiliary fan (OrcaSlicer): the highest speed of the used filaments for the custom G-codes, and the auxiliary fan G-code
+// rendered for every speed it may get (off and the filament speeds) here, on this thread: the cooling buffer emits it while
+// the layers are processed in parallel.
+void GCodeGenerator::init_auxiliary_fan_gcode(const Print &print, const ToolOrdering &tool_ordering, unsigned int initial_extruder_id)
+{
+    const PrintConfig &config = print.config();
+    int max_additional_fan = 0;
+    for (unsigned int extruder_id : tool_ordering.all_extruders())
+        max_additional_fan = std::max(max_additional_fan, config.additional_cooling_fan_speed.get_at(extruder_id));
+    this->placeholder_parser().set("max_additional_fan", new ConfigOptionFloat(max_additional_fan));
+
+    std::map<int, std::string> aux_fan_gcode;
+    if (! config.auxiliary_fan_gcode.value.empty()) {
+        // Off first, then the speed of each filament.
+        std::vector<std::pair<int, unsigned int>> speeds { { 0, initial_extruder_id } };
+        for (unsigned int extruder_id = 0; extruder_id < (unsigned int)config.nozzle_diameter.size(); ++ extruder_id)
+            speeds.emplace_back(config.additional_cooling_fan_speed.get_at(extruder_id), extruder_id);
+        for (auto [speed, extruder_id] : speeds) {
+            speed = std::clamp(speed, 0, 100);
+            if (aux_fan_gcode.count(speed))
+                continue;
+            DynamicConfig speed_config;
+            speed_config.set_key_value("aux_fan_speed", new ConfigOptionInt(speed));
+            std::string gcode = this->placeholder_parser_process("auxiliary_fan_gcode", config.auxiliary_fan_gcode.value, extruder_id, &speed_config, false);
+            check_add_eol(gcode);
+            aux_fan_gcode.emplace(speed, std::move(gcode));
+        }
+    }
+    m_aux_fan_off_gcode = aux_fan_gcode.empty() ? std::string() : aux_fan_gcode.at(0);
+    m_cooling_buffer->set_aux_fan_gcode(std::move(aux_fan_gcode));
+}
+
+// The seam placer (visibility ray casting, aligned seams) takes most of the export time: it is reused from the last export
+// when nothing it depends on changed, e.g. when only a fan speed or a speed was edited.
+void GCodeGenerator::init_seam_placer(Print &print, const std::function<void()> &throw_if_canceled)
+{
+    std::shared_ptr<SeamPlacerCache> &cache = print.seam_placer_cache();
+    std::string key = seam_placer_cache_key(print);
+    if (cache && cache->key == key) {
+        m_seam_placer = cache->placer;
+        BOOST_LOG_TRIVIAL(debug) << "SeamPlacer: reused from the last export";
+        return;
+    }
+    cache.reset();
+    const Seams::Params params{Seams::Placer::get_params(print.full_print_config())};
+    auto placer = std::make_shared<Seams::Placer>();
+    placer->init(print.objects(), params, throw_if_canceled);
+    m_seam_placer = placer;
+    cache = std::make_shared<SeamPlacerCache>(SeamPlacerCache{ std::move(key), std::move(placer) });
 }
 
 void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, ThumbnailsGeneratorCallback thumbnail_cb)
@@ -1259,55 +1335,13 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
                                             print.config().use_relative_e_distances.value, print.config().fan_speedup_overhangs.value,
                                             float(print.config().fan_slowdown_min_time.value));
 
-    // Adaptive pressure advance (doc section 46): Klipper, not in spiral vase mode (as OrcaSlicer).
-    m_adaptive_pa.reset();
-    m_adaptive_pa_mm3_per_mm  = 0.;
-    m_adaptive_pa_tag_pending = false;
-    m_adaptive_pa_last_role   = GCodeExtrusionRole::None;
-    if (const PrintConfig &config = print.config(); config.gcode_flavor.value == gcfKlipper && ! config.spiral_vase.value) {
-        std::vector<AdaptivePAProcessor::Extruder> extruders(config.nozzle_diameter.size());
-        const std::vector<unsigned int>            used = print.extruders();
-        bool                                       any  = false;
-        for (size_t i = 0; i < extruders.size(); ++ i) {
-            if (! config.enable_pressure_advance.get_at(i))
-                continue;
-            extruders[i].static_pa = config.pressure_advance.get_at(i);
-            if (! config.adaptive_pressure_advance.get_at(i))
-                continue;
-            const double nozzle = config.nozzle_diameter.get_at(i);
-            std::string  error  = extruders[i].model.parse(adaptive_pa_model_for_nozzle(config.adaptive_pressure_advance_model.get_at(i), nozzle));
-            if (error.empty() && ! extruders[i].model.valid())
-                error = Slic3r::format(_u8L("no measurements for the %1% mm nozzle"), nozzle);
-            if (! error.empty()) {
-                if (std::find(used.begin(), used.end(), unsigned(i)) != used.end())
-                    print.active_step_add_warning(PrintStateBase::WarningLevel::NON_CRITICAL,
-                        Slic3r::format(_u8L("Adaptive pressure advance of extruder %1%: %2%. Its pressure advance stays %3%."),
-                                       i + 1, error, extruders[i].static_pa));
-                continue;
-            }
-            extruders[i].adaptive = true;
-            any = true;
-        }
-        if (any)
-            m_adaptive_pa = std::make_unique<AdaptivePAProcessor>(std::move(extruders), config.gcode_comments.value);
-    }
+    this->init_adaptive_pa(print);
 
     if (print.config().avoid_crossing_curled_overhangs){
         this->m_avoid_crossing_curled_overhangs.init_bed_shape(get_bed_shape(print.config()));
     }
 
-    {
-        // Bed keep-out zones: travels are routed around them, anything printed inside refuses the job.
-        std::vector<BoundingBoxf> zones;
-        std::string               error;
-        if (! BedKeepOut::parse(print.config().bed_keep_out_zones.value, zones, &error))
-            throw Slic3r::SlicingError(error);
-        this->m_bed_keep_out.init(zones, BoundingBoxf(print.config().bed_shape.values));
-        this->m_custom_gcode_last_xy.reset();
-        this->m_last_feature_gcode_role = GCodeExtrusionRole::None;
-        if (this->m_bed_keep_out.is_active())
-            check_bed_keep_out(print, this->m_bed_keep_out);
-    }
+    this->init_bed_keep_out(print);
 
     // Progress 0 % as the very first line (stock: after the header), so that the printer doesn't show the position in the file
     // until the first M73. With remaining_times the line gets the remaining time too.
@@ -1470,22 +1504,10 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
     this->placeholder_parser().set("current_extruder", initial_extruder_id);
     //Set variable for total layer count so it can be used in custom gcode.
     this->placeholder_parser().set("total_layer_count", m_layer_count);
-    // Top of the highest layer (object, support or raft) of the whole print.
-    {
-        double total_print_height = 0.;
-        for (const PrintObject *object : print.objects()) {
-            if (! object->layers().empty())
-                total_print_height = std::max(total_print_height, object->layers().back()->print_z);
-            if (! object->support_layers().empty())
-                total_print_height = std::max(total_print_height, object->support_layers().back()->print_z);
-        }
-        this->placeholder_parser().set("total_print_height", total_print_height);
-    }
+    this->placeholder_parser().set("total_print_height", total_print_height(print));
     // Klipper speed mode letter (filament of the first extruder) for the speed mode macro and the other custom G-codes,
     // empty when off (doc section 22).
-    {
-        this->placeholder_parser().set("speed_mode", std::string(klipper_speed_mode_letter(print.config().klipper_speed_mode.get_at(0))));
-    }
+    this->placeholder_parser().set("speed_mode", std::string(klipper_speed_mode_letter(print.config().klipper_speed_mode.get_at(0))));
     // Useful for sequential prints.
     this->placeholder_parser().set("current_object_idx", 0);
     // For the start / end G-code to do the priming and final filament pull in case there is no wipe tower provided.
@@ -1527,33 +1549,7 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
             is_extruder_used[extruder_id] = true;
         this->placeholder_parser().set("is_extruder_used", new ConfigOptionBools(is_extruder_used));
     }
-    {
-        // Auxiliary fan (OrcaSlicer): highest speed of the used filaments, for the custom G-codes.
-        int max_additional_fan = 0;
-        for (unsigned int extruder_id : tool_ordering.all_extruders())
-            max_additional_fan = std::max(max_additional_fan, print.config().additional_cooling_fan_speed.get_at(extruder_id));
-        this->placeholder_parser().set("max_additional_fan", new ConfigOptionFloat(max_additional_fan));
-        // Render the auxiliary fan G-code for every speed it may get (off and the filament speeds) here, on this thread:
-        // the cooling buffer emits it while the layers are processed in parallel.
-        std::map<int, std::string> aux_fan_gcode;
-        if (! print.config().auxiliary_fan_gcode.value.empty()) {
-            auto render = [this, &print, &aux_fan_gcode](int speed, unsigned int extruder_id) {
-                speed = std::clamp(speed, 0, 100);
-                if (aux_fan_gcode.count(speed))
-                    return;
-                DynamicConfig config;
-                config.set_key_value("aux_fan_speed", new ConfigOptionInt(speed));
-                std::string gcode = this->placeholder_parser_process("auxiliary_fan_gcode", print.config().auxiliary_fan_gcode.value, extruder_id, &config, false);
-                check_add_eol(gcode);
-                aux_fan_gcode.emplace(speed, std::move(gcode));
-            };
-            render(0, initial_extruder_id);
-            for (unsigned int extruder_id = 0; extruder_id < (unsigned int)print.config().nozzle_diameter.size(); ++ extruder_id)
-                render(print.config().additional_cooling_fan_speed.get_at(extruder_id), extruder_id);
-        }
-        m_aux_fan_off_gcode = aux_fan_gcode.empty() ? std::string() : aux_fan_gcode.at(0);
-        m_cooling_buffer->set_aux_fan_gcode(std::move(aux_fan_gcode));
-    }
+    this->init_auxiliary_fan_gcode(print, tool_ordering, initial_extruder_id);
 
     // Enable ooze prevention if configured so.
     DoExport::init_ooze_prevention(print, m_ooze_prevention);
@@ -1587,23 +1583,7 @@ void GCodeGenerator::_do_export(Print& print, GCodeOutputStream &file, Thumbnail
     // Collect custom seam data from all objects.
     std::function<void(void)> throw_if_canceled_func = [&print]() { print.throw_if_canceled();};
 
-    // Fork: the seam placer (visibility ray casting, aligned seams) takes most of the export time; reuse it from the last
-    // export when nothing it depends on changed, e.g. when only a fan speed or a speed was edited.
-    {
-        std::shared_ptr<SeamPlacerCache> &cache = print.seam_placer_cache();
-        std::string key = seam_placer_cache_key(print);
-        if (cache && cache->key == key) {
-            m_seam_placer = cache->placer;
-            BOOST_LOG_TRIVIAL(debug) << "SeamPlacer: reused from the last export";
-        } else {
-            cache.reset();
-            const Seams::Params params{Seams::Placer::get_params(print.full_print_config())};
-            auto placer = std::make_shared<Seams::Placer>();
-            placer->init(print.objects(), params, throw_if_canceled_func);
-            m_seam_placer = placer;
-            cache = std::make_shared<SeamPlacerCache>(SeamPlacerCache{ std::move(key), std::move(placer) });
-        }
-    }
+    this->init_seam_placer(print, throw_if_canceled_func);
 
     if (! (has_wipe_tower && print.config().single_extruder_multi_material_priming)) {
         // Set initial extruder only after custom start G-code.
@@ -3270,27 +3250,14 @@ LayerResult GCodeGenerator::process_layer(
         }
 
         // Extrude normal extrusions.
-        // Fork: the objects of a calibration print group (calibration_print_group, the walls of a pressure calibration test, one
-        // object per wall) island by island: each island of the first object, then the nearest island of each other object of the
-        // group, so that each chevron's walls print together (Ellis' and OrcaSlicer's order, doc section 45). The islands of the
-        // first object in a row along the axis they spread on, the same direction on every layer (user 2026-11-06: PrusaSlicer's
-        // island order, chained from the first point of each outline, skipped chevrons and came back; alternating the direction
-        // per layer would give the chevrons at the ends uneven cooling times).
-        // The objects outside the groups (the frames) print first: on the first layer the ends of the walls are laid against the
-        // frame already on the bed, not free on the bed with the frame printed against them afterwards (user 2026-11-07: the ends
-        // lifted).
+        // The objects of a calibration print group (the walls of a pressure calibration test) print island by island, see
+        // calibration_group_order(). The other objects (the frames) print first: on the first layer the ends of the walls are
+        // laid against the frame already on the bed, they lifted when the frame was printed against them afterwards.
+        const std::vector<std::vector<std::size_t>> calibration_groups = GCode::calibration_groups(instances_to_print, extruder_extrusions.normal_extrusions);
         std::vector<bool> in_group(instances_to_print.size(), false);
-        for (std::size_t i{0}; i < instances_to_print.size(); ++i) {
-            const int group = instances_to_print[i].print_object.config().calibration_print_group.value;
-            if (group <= 0 || ! extruder_extrusions.normal_extrusions[i].support_extrusions.empty())
-                continue;
-            std::size_t members = 0;
-            for (std::size_t j{0}; j < instances_to_print.size(); ++j)
-                if (instances_to_print[j].print_object.config().calibration_print_group.value == group &&
-                    extruder_extrusions.normal_extrusions[j].support_extrusions.empty())
-                    ++ members;
-            in_group[i] = members >= 2;
-        }
+        for (const std::vector<std::size_t> &members : calibration_groups)
+            for (const std::size_t i : members)
+                in_group[i] = true;
         const auto print_normal = [&](std::size_t i) {
             const InstanceToPrint &instance{instances_to_print[i]};
             using GCode::ExtrusionOrder::SupportPath;
@@ -3316,76 +3283,11 @@ LayerResult GCodeGenerator::process_layer(
         for (std::size_t i{0}; i < instances_to_print.size(); ++i)
             if (! in_group[i])
                 print_normal(i);
-        std::vector<bool> printed_in_group(instances_to_print.size(), false);
-        for (std::size_t i{0}; i < instances_to_print.size(); ++i) {
-            const int group = instances_to_print[i].print_object.config().calibration_print_group.value;
-            if (group <= 0 || printed_in_group[i] || ! extruder_extrusions.normal_extrusions[i].support_extrusions.empty())
-                continue;
-            std::vector<std::size_t> members;
-            for (std::size_t j{i}; j < instances_to_print.size(); ++j)
-                if (instances_to_print[j].print_object.config().calibration_print_group.value == group &&
-                    extruder_extrusions.normal_extrusions[j].support_extrusions.empty())
-                    members.push_back(j);
-            if (members.size() < 2)
-                continue;
-            // The centre of each island (bed coordinates).
-            const auto island_center = [&](std::size_t j, const SliceExtrusions &slice) {
-                BoundingBox bbox;
-                for (const GCode::ExtrusionOrder::IslandExtrusions &island : slice.common_extrusions)
-                    for (const GCode::ExtrusionOrder::Perimeter &perimeter : island.perimeters)
-                        for (const GCode::SmoothPathElement &element : perimeter.smooth_path)
-                            for (const Geometry::ArcWelder::Segment &segment : element.path)
-                                bbox.merge(segment.point);
-                return bbox.defined ? Vec2d(bbox.center().cast<double>() + extruder_extrusions.normal_extrusions[j].instance_offset.cast<double>()) :
-                                      Vec2d(std::numeric_limits<double>::max(), 0.);
-            };
-            std::vector<std::vector<Vec2d>> centers(members.size());
-            std::vector<std::vector<bool>>  used(members.size());
-            for (std::size_t m = 0; m < members.size(); ++m) {
-                for (const SliceExtrusions &slice : extruder_extrusions.normal_extrusions[members[m]].slices_extrusions)
-                    centers[m].push_back(island_center(members[m], slice));
-                used[m].assign(centers[m].size(), false);
-            }
-            std::vector<std::pair<std::size_t, std::size_t>> order;   // (member, island)
-            const auto take = [&](std::size_t m, std::size_t s) { used[m][s] = true; order.emplace_back(m, s); };
-            std::vector<std::size_t> row;   // islands of the first object, along the row; those without perimeters last
-            BoundingBoxf             row_box;
-            for (std::size_t s = 0; s < centers.front().size(); ++s)
-                if (centers.front()[s].x() != std::numeric_limits<double>::max()) {
-                    row.push_back(s);
-                    row_box.merge(centers.front()[s]);
-                }
-            const int axis  = row_box.defined && row_box.size().x() > row_box.size().y() ? 0 : 1;
-            const int other = 1 - axis;
-            std::sort(row.begin(), row.end(), [&](std::size_t a, std::size_t b) {
-                const Vec2d &pa = centers.front()[a], &pb = centers.front()[b];
-                return pa[axis] < pb[axis] || (pa[axis] == pb[axis] && pa[other] < pb[other]);
-            });
-            for (std::size_t s = 0; s < centers.front().size(); ++s)
-                if (centers.front()[s].x() == std::numeric_limits<double>::max())
-                    row.push_back(s);
-            for (const std::size_t s : row) {
-                take(0, s);
-                for (std::size_t m = 1; m < members.size(); ++m) {
-                    std::size_t best = std::size_t(-1);
-                    double      best_d2 = std::numeric_limits<double>::max();
-                    for (std::size_t t = 0; t < centers[m].size(); ++t)
-                        if (! used[m][t]) {
-                            const double d2 = (centers[m][t] - centers.front()[s]).squaredNorm();
-                            if (d2 < best_d2) { best_d2 = d2; best = t; }
-                        }
-                    if (best != std::size_t(-1))
-                        take(m, best);
-                }
-            }
-            for (std::size_t m = 1; m < members.size(); ++m)
-                for (std::size_t t = 0; t < centers[m].size(); ++t)
-                    if (! used[m][t])
-                        take(m, t);
+        for (const std::vector<std::size_t> &members : calibration_groups) {
             std::size_t current = std::size_t(-1);
             m_calibration_group_printing = true;
             m_last_region_gcode.clear();
-            for (const auto &[m, s] : order) {
+            for (const auto &[m, s] : GCode::calibration_group_order(members, extruder_extrusions.normal_extrusions)) {
                 const std::size_t       j{members[m]};
                 const InstanceToPrint &instance{instances_to_print[j]};
                 if (j != current) {
@@ -3396,13 +3298,7 @@ LayerResult GCodeGenerator::process_layer(
                                               { extruder_extrusions.normal_extrusions[j].slices_extrusions[s] });
             }
             m_calibration_group_printing = false;
-            for (const std::size_t j : members)
-                printed_in_group[j] = true;
         }
-        // Safety net: a group member the group loop did not print (none expected).
-        for (std::size_t i{0}; i < instances_to_print.size(); ++i)
-            if (in_group[i] && ! printed_in_group[i])
-                print_normal(i);
         this->set_origin(0.0, 0.0);
     }
 
@@ -3631,225 +3527,6 @@ double GCodeGenerator::feature_acceleration(const ExtrusionRole role) const
     return 0.;
 }
 
-// Seam notch, ported from SuperSlicer (seam_notch_all, seam_notch_inner, seam_notch_outer, seam_notch_angle):
-// the start and the end of an external perimeter loop are moved a bit inside the part, into a small cavity, to hide the
-// bulge of the seam. The first and the last 2 * notch of the loop are replaced by short segments curving in from / out to
-// a point one notch deep, with a reduced flow. Returns the number of path elements inserted before the original start
-// (to shift the wipe offset), or size_t(-1) if no notch applies to this loop.
-static size_t seam_notch(GCode::SmoothPath &path, const ExtrusionLoop &loop, const FullPrintConfig &config)
-{
-    constexpr size_t no_notch = size_t(-1);
-    if (path.empty() || path.front().path.size() < 2 || path.back().path.size() < 2)
-        return no_notch;
-    // Plain paths only: no arcs, no scarf seam, no overhangs at the seam.
-    for (const GCode::SmoothPathElement &el : path)
-        for (const Geometry::ArcWelder::Segment &seg : el.path)
-            if (! seg.linear() || seg.height_fraction != 1.f || seg.e_fraction != 1.f)
-                return no_notch;
-    if (! path.front().path_attributes.role.is_external_perimeter() || path.front().path_attributes.role.is_bridge() ||
-        ! path.back().path_attributes.role.is_external_perimeter() || path.back().path_attributes.role.is_bridge())
-        return no_notch;
-
-    const bool    is_hole = loop.is_clockwise();
-    const Polygon polygon = loop.polygon();
-    const double  width   = path.front().path_attributes.width;
-
-    // Round (convex) holes / perimeters: seam_notch_inner / seam_notch_outer.
-    coord_t notch = 0;
-    if ((is_hole ? config.seam_notch_inner.value : config.seam_notch_outer.value) > 0 && polygon.size() > 8) {
-        // Convex: all corners turn the same way, small opposite turns (up to PI - 3.07 rad) allowed for imprecise meshes.
-        const double orientation = polygon.is_counter_clockwise() ? 1. : -1.;
-        bool convex = true;
-        for (size_t i = 0; i < polygon.size() && convex; ++ i) {
-            const Vec2d a  = polygon.points[i].cast<double>();
-            const Vec2d e1 = a - polygon.points[(i + polygon.size() - 1) % polygon.size()].cast<double>();
-            const Vec2d e2 = polygon.points[(i + 1) % polygon.size()].cast<double>() - a;
-            const double turn = std::atan2(cross2(e1, e2), e1.dot(e2)) * orientation;
-            convex = turn > -(PI - 3.07);
-        }
-        if (convex) {
-            // Round enough: radius variation compared to 10 times the mean radius (as SuperSlicer, allows flat ellipses).
-            const Point center = polygon.centroid();
-            double rmin = std::numeric_limits<double>::max(), rmax = 0, rsum = 0, lmin = std::numeric_limits<double>::max(), lmax = 0;
-            for (size_t i = 0; i < polygon.size(); ++ i) {
-                const double r = (polygon.points[i] - center).cast<double>().norm();
-                rmin = std::min(rmin, r); rmax = std::max(rmax, r); rsum += r;
-                const Point mid = (polygon.points[i] + polygon.points[(i + 1) % polygon.size()]) / 2;
-                const double l = (mid - center).cast<double>().norm();
-                lmin = std::min(lmin, l); lmax = std::max(lmax, l);
-            }
-            const double max_variation = std::max(double(SCALED_EPSILON), 10. * rsum / double(polygon.size()));
-            if (rmax - rmin < max_variation * 2 && lmax - lmin < max_variation * 2)
-                notch = scaled<coord_t>((is_hole ? config.seam_notch_inner : config.seam_notch_outer).get_abs_value(width));
-        }
-    }
-    if (notch == 0)
-        notch = scaled<coord_t>(config.seam_notch_all.get_abs_value(width));
-    if (notch <= 0)
-        return no_notch;
-    const double notch_length = 2. * double(notch);
-    if (loop.length() < 4. * double(notch))
-        return no_notch;
-    // Don't go deeper than half the extrusion width.
-    notch = std::min(notch, scaled<coord_t>(width / 2.));
-
-    // Split a point list at a distance from its start: returns the point there and the index of the first point after it.
-    using Points_ = Points;
-    auto points_of = [](const Geometry::ArcWelder::Path &p) { Points_ out; for (const auto &seg : p) out.emplace_back(seg.point); return out; };
-    auto length_of = [](const Points_ &pts) { double l = 0; for (size_t i = 1; i < pts.size(); ++ i) l += (pts[i] - pts[i - 1]).cast<double>().norm(); return l; };
-    auto cut = [](const Points_ &pts, double dist, Points_ &before, Points_ &after) {
-        before = { pts.front() };
-        for (size_t i = 1; i < pts.size(); ++ i) {
-            const double seg = (pts[i] - pts[i - 1]).cast<double>().norm();
-            if (seg >= dist) {
-                const Point p = pts[i - 1] + ((pts[i] - pts[i - 1]).cast<double>() * (dist / seg)).cast<coord_t>();
-                before.emplace_back(p);
-                after = { p };
-                if (pts[i] != p)
-                    after.emplace_back(pts[i]);
-                after.insert(after.end(), pts.begin() + i + 1, pts.end());
-                return;
-            }
-            before.emplace_back(pts[i]);
-            dist -= seg;
-        }
-        after = { pts.back() };
-    };
-
-    // The start part and the end part of the loop.
-    Points_ first = points_of(path.front().path);
-    Points_ start_part, first_rest;
-    if (length_of(first) <= notch_length + SCALED_EPSILON)
-        return no_notch;
-    cut(first, notch_length, start_part, first_rest);
-    Points_ last = path.size() == 1 ? first_rest : points_of(path.back().path);
-    if (length_of(last) <= notch_length + SCALED_EPSILON)
-        return no_notch;
-    Points_ last_rest, end_part;
-    cut(last, length_of(last) - notch_length, last_rest, end_part);
-    if (first_rest.size() < 2 && path.size() > 1)
-        return no_notch;
-
-    const Point start_point = start_part.front();
-    const Point next_point  = start_part.back();
-    const Point prev_point  = end_part.front();
-    const Point end_point   = end_part.back();
-    if (next_point == start_point || prev_point == end_point)
-        return no_notch;
-
-    // Printing direction of the whole loop.
-    Points_ all;
-    for (const GCode::SmoothPathElement &el : path)
-        for (const auto &seg : el.path)
-            all.emplace_back(seg.point);
-    const bool loop_ccw = Polygon(all).is_counter_clockwise();
-
-    Vec2d vec_start = (next_point - start_point).cast<double>().normalized();
-    const Vec2d vec_end = (end_point - prev_point).cast<double>().normalized();
-    if (vec_start.dot(vec_end) < 0.2)
-        return no_notch;
-    vec_start = (vec_start + vec_end) / 2.;
-    double angle = PI / 2.;
-    if (is_hole ? loop_ccw : ! loop_ccw)
-        angle = -angle;
-    Point moved_start = (start_point.cast<double>() + vec_start * double(notch)).cast<coord_t>();
-    moved_start.rotate(angle, start_point);
-    Point moved_end = (end_point.cast<double>() + vec_start * double(notch)).cast<coord_t>();
-    moved_end.rotate(angle, end_point);
-
-    // Not when the corner at the seam is too sharp.
-    double min_angle = config.seam_notch_angle.value;
-    if (min_angle <= 179.9) min_angle -= 1;
-    if (min_angle >= 359.9) min_angle += 1;
-    min_angle *= PI / 180.;
-    auto abs_angle_ccw = [](const Vec2d &v1, const Vec2d &v2) {
-        double a = std::atan2(cross2(v1, v2), v1.dot(v2));
-        return a < 0 ? a + 2. * PI : a;
-    };
-    double check_angle;
-    if ((end_point - start_point).cast<double>().squaredNorm() < double(SCALED_EPSILON) * double(SCALED_EPSILON)) {
-        check_angle = abs_angle_ccw((prev_point - start_point).cast<double>(), (next_point - start_point).cast<double>());
-    } else {
-        check_angle = abs_angle_ccw((prev_point - end_point).cast<double>(), (start_point - end_point).cast<double>());
-        if ((is_hole ? -check_angle : check_angle) > min_angle)
-            return no_notch;
-        check_angle = abs_angle_ccw((end_point - start_point).cast<double>(), (next_point - start_point).cast<double>());
-    }
-    if ((is_hole ? -check_angle : check_angle) > min_angle)
-        return no_notch;
-    // The moved points have to be inside the material.
-    const bool inside = polygon.contains(moved_start) && polygon.contains(moved_end);
-    if (is_hole == inside)
-        return no_notch;
-
-    // Flow reduction of a new segment: its length projected on the original direction over its length.
-    struct Line_ { Point a, b; };
-    auto ratio_length = [](const Point &last_point, const Point &new_pt, Point &last_proj_point, const Line_ &projection_line) {
-        const Vec2d  dir       = (projection_line.b - projection_line.a).cast<double>().normalized();
-        const Point  new_proj  = projection_line.a + (dir * dir.dot((new_pt - projection_line.a).cast<double>())).cast<coord_t>();
-        const double dist_proj = (last_proj_point - new_proj).cast<double>().norm();
-        const double dist      = (last_point - new_pt).cast<double>().norm();
-        last_proj_point = new_proj;
-        return dist > 0 ? std::min(1., dist_proj / dist) : 0.;
-    };
-    auto element = [](const ExtrusionAttributes &model, double ratio, const Point &a, const Point &b) {
-        GCode::SmoothPathElement el{ model, {} };
-        el.path_attributes.width      = float(el.path_attributes.width * ratio);
-        el.path_attributes.mm3_per_mm = el.path_attributes.mm3_per_mm * ratio;
-        el.path.push_back({ a });
-        el.path.push_back({ b });
-        return el;
-    };
-    auto mid = [](const Point &a, const Point &b) { return Point((a + b) / 2); };
-    auto to_path = [](const Points_ &pts) { Geometry::ArcWelder::Path out; for (const Point &p : pts) out.push_back({ p }); return out; };
-
-    std::vector<GCode::SmoothPathElement> start_elements, end_elements;
-    // A gentle curve, if the replaced part is straight enough (otherwise it is kept as it was).
-    if (notch_length * notch_length < 1.4 * (next_point - start_point).cast<double>().squaredNorm()) {
-        const Point m  = mid(moved_start, next_point);
-        Point p1 = mid(moved_start, start_point); p1 = p1 + ((m - p1).cast<double>() * 0.3).cast<coord_t>();
-        Point p2 = mid(start_point, next_point);  p2 = p2 + ((m - p2).cast<double>() * 0.3).cast<coord_t>();
-        const Line_ projection{ start_point, next_point };
-        Point proj = start_point;
-        const ExtrusionAttributes &model = path.front().path_attributes;
-        // The flow is reduced even more, to leave a cavity.
-        start_elements.emplace_back(element(model, ratio_length(moved_start, p1, proj, projection) * 0.5, moved_start, p1));
-        start_elements.emplace_back(element(model, ratio_length(p1, p2, proj, projection) * 0.75, p1, p2));
-        start_elements.emplace_back(element(model, ratio_length(p2, next_point, proj, projection) * 0.9, p2, next_point));
-    } else {
-        start_elements.push_back({ path.front().path_attributes, to_path(start_part) });
-    }
-    if (notch_length * notch_length < 1.4 * (end_point - prev_point).cast<double>().squaredNorm()) {
-        const Point m  = mid(moved_end, prev_point);
-        Point p1 = mid(moved_end, end_point);  p1 = p1 + ((m - p1).cast<double>() * 0.3).cast<coord_t>();
-        Point p2 = mid(end_point, prev_point); p2 = p2 + ((m - p2).cast<double>() * 0.3).cast<coord_t>();
-        const Line_ projection{ prev_point, end_point };
-        Point proj = prev_point;
-        const ExtrusionAttributes &model = path.back().path_attributes;
-        end_elements.emplace_back(element(model, ratio_length(prev_point, p2, proj, projection) * 0.75, prev_point, p2));
-        end_elements.emplace_back(element(model, ratio_length(p2, p1, proj, projection) * 0.5, p2, p1));
-        end_elements.emplace_back(element(model, ratio_length(p1, moved_end, proj, projection) * 0.25, p1, moved_end));
-    } else {
-        end_elements.push_back({ path.back().path_attributes, to_path(end_part) });
-    }
-
-    // Assemble: start elements, the loop without its start and end parts, end elements.
-    GCode::SmoothPath out = std::move(start_elements);
-    const size_t inserted = out.size();
-    if (path.size() == 1) {
-        out.push_back({ path.front().path_attributes, to_path(last_rest) });
-    } else {
-        out.push_back({ path.front().path_attributes, to_path(first_rest) });
-        out.insert(out.end(), path.begin() + 1, path.end() - 1);
-        out.push_back({ path.back().path_attributes, to_path(last_rest) });
-    }
-    append(out, std::move(end_elements));
-    // Drop degenerated elements.
-    out.erase(std::remove_if(out.begin(), out.end(), [](const GCode::SmoothPathElement &el) { return el.path.size() < 2; }), out.end());
-    path = std::move(out);
-    return inserted;
-}
-
 // Speed of a perimeter: the small perimeter speed when it is short enough, otherwise -1 (the feature speed).
 // small_perimeter_min_length: perimeters up to it get the small perimeter speed, 0 = stock threshold (circle of 6.5 mm radius).
 // small_perimeter_max_length: between min and max length the speed goes linearly from the small perimeter speed up to the
@@ -3879,74 +3556,6 @@ double GCodeGenerator::brim_speed() const
     const double support_speed = m_config.support_material_speed.value;
     const double speed         = m_config.brim_speed.get_abs_value(support_speed);
     return speed > 0 ? speed : support_speed;
-}
-
-// Refuse the job when something has to be printed inside a bed keep-out zone: extrusions cannot be rerouted.
-// Tests what is actually printed (layer outlines, support, skirt, brim, wipe tower), not convex hulls.
-static void check_bed_keep_out(const Print &print, const BedKeepOut &keep_out)
-{
-    auto refuse = [](const std::string &what) {
-        throw Slic3r::SlicingError(Slic3r::format(_u8L("%1% reaches into a bed keep-out zone and cannot be printed. "
-                                               "Move it away from the zone or check \"Bed keep-out zones\" in the printer settings."), what));
-    };
-    auto intersects = [&keep_out](const ExtrusionEntityCollection &collection, const Point &shift) {
-        for (const ExtrusionEntity *ee : collection.flatten().entities)
-            if (keep_out.intersects(ee->as_polyline(), shift))
-                return true;
-        return false;
-    };
-    // Scaled zones for the cheap bounding box rejects. Support and its base may extend past the object's bounding box.
-    const coord_t margin = scaled<coord_t>(10.);
-    std::vector<BoundingBox> zones;
-    for (const BoundingBoxf &z : keep_out.zones())
-        zones.emplace_back(Point::new_scale(z.min.x(), z.min.y()), Point::new_scale(z.max.x(), z.max.y()));
-    auto near_zone = [&zones](const BoundingBox &bbox) {
-        for (const BoundingBox &z : zones)
-            if (z.overlap(bbox))
-                return true;
-        return false;
-    };
-
-    for (const PrintObject *object : print.objects())
-        for (const PrintInstance &instance : object->instances()) {
-            BoundingBox bbox = object->bounding_box();
-            bbox.translate(instance.shift);
-            bbox.offset(margin);
-            if (! near_zone(bbox))
-                continue;
-            const std::string name = object->model_object()->name;
-            for (const Layer *layer : object->layers()) {
-                BoundingBox layer_bbox = get_extents(layer->lslices);
-                if (! layer_bbox.defined)
-                    continue;
-                layer_bbox.translate(instance.shift);
-                if (near_zone(layer_bbox)) {
-                    ExPolygons slices = layer->lslices;
-                    for (ExPolygon &expoly : slices)
-                        expoly.translate(instance.shift);
-                    if (keep_out.intersects(slices))
-                        refuse(Slic3r::format(_u8L("Object \"%1%\""), name));
-                }
-            }
-            for (const SupportLayer *layer : object->support_layers())
-                if (intersects(layer->support_fills, instance.shift))
-                    refuse(Slic3r::format(_u8L("The support of object \"%1%\""), name));
-        }
-    // Skirt and brim are in bed coordinates.
-    if (intersects(print.skirt(), Point(0, 0)))
-        refuse(_u8L("The skirt"));
-    if (intersects(print.brim(), Point(0, 0)))
-        refuse(_u8L("The brim"));
-    if (print.has_wipe_tower()) {
-        const WipeTowerData &wt = print.wipe_tower_data();
-        const double b = wt.brim_width;
-        Polygon footprint { Point::new_scale(-b, -b), Point::new_scale(wt.width + b, -b),
-                            Point::new_scale(wt.width + b, wt.depth + b), Point::new_scale(-b, wt.depth + b) };
-        footprint.rotate(Geometry::deg2rad(wt.rotation_angle));
-        footprint.translate(Point::new_scale(wt.position.x(), wt.position.y()));
-        if (keep_out.intersects(ExPolygons{ ExPolygon(footprint) }))
-            refuse(_u8L("The wipe tower"));
-    }
 }
 
 std::string GCodeGenerator::extrude_smooth_path(
@@ -4094,9 +3703,9 @@ std::string GCodeGenerator::extrude_perimeters(
             loop != nullptr && loop->role().is_external_perimeter() &&
             (m_config.seam_notch_all.value > 0 || m_config.seam_notch_inner.value > 0 || m_config.seam_notch_outer.value > 0)) {
             notched = perimeter.smooth_path;
-            if (const size_t inserted = seam_notch(notched, *loop, m_config); inserted != size_t(-1))
+            if (const std::optional<size_t> inserted = GCode::seam_notch(notched, *loop, m_config))
                 // The first element of the original path became the inserted elements and its rest.
-                notched_wipe_offset = perimeter.wipe_offset == 0 ? 0 : perimeter.wipe_offset + inserted;
+                notched_wipe_offset = perimeter.wipe_offset == 0 ? 0 : perimeter.wipe_offset + *inserted;
             else
                 notched.clear();
         }
