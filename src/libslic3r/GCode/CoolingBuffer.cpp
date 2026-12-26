@@ -1228,13 +1228,17 @@ std::string CoolingBuffer::apply_layer_cooldown(
     // Second generate the adjusted G-code.
     std::string new_gcode;
     new_gcode.reserve(gcode.size() * 2);
-    // Fan speed of features marked by _FEATURE_FAN_START / _FEATURE_FAN_END, indexed by GCodeExtrusionRole.
-    // The fan speed is only changed for a feature when its feature_fan_control flag is set.
-    // feature_fan_stock marks the features controlled by bridge_fan_speed with the stock PrusaSlicer logic:
-    // the bridge fan only raises the fan and it is restored at the end of every bridge.
-    std::array<int,  size_t(GCodeExtrusionRole::Count)> feature_fan_speed {};
-    std::array<bool, size_t(GCodeExtrusionRole::Count)> feature_fan_control {};
-    std::array<bool, size_t(GCodeExtrusionRole::Count)> feature_fan_stock {};
+    // Fan of the features marked by _FEATURE_FAN_START / _FEATURE_FAN_END, indexed by GCodeExtrusionRole.
+    struct FeatureFan
+    {
+        int  speed   { 0 };
+        // The fan speed is only changed for the feature when set.
+        bool control { false };
+        // Controlled by bridge_fan_speed with the stock PrusaSlicer logic: the bridge fan only raises the fan
+        // and it is restored at the end of every bridge.
+        bool stock   { false };
+    };
+    std::array<FeatureFan, size_t(GCodeExtrusionRole::Count)> feature_fans {};
     // Fan speed last emitted into new_gcode, either the layer fan speed m_fan_speed or a feature fan speed.
     int current_fan_speed = m_fan_speed;
     // Feature being extruded, if it has a fan speed of its own (not a stock bridge fan speed).
@@ -1243,7 +1247,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
         current_fan_speed = fan_speed;
         new_gcode += GCodeWriter::set_fan(m_config.gcode_flavor, m_config.gcode_comments, fan_speed);
     };
-    auto change_extruder_set_fan = [this, layer_id, layer_time, &new_gcode, &emit_fan, &feature_fan_speed, &feature_fan_control, &feature_fan_stock](const int requested_fan_speed = -1) {
+    auto change_extruder_set_fan = [this, layer_id, layer_time, &new_gcode, &emit_fan, &feature_fans](const int requested_fan_speed = -1) {
 #define EXTRUDER_CONFIG(OPT) m_config.OPT.get_at(m_current_extruder)
         const int min_fan_speed            = EXTRUDER_CONFIG(min_fan_speed);
         const int default_fan_speed        = EXTRUDER_CONFIG(default_fan_speed);
@@ -1252,9 +1256,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
         int       disable_fan_first_layers = EXTRUDER_CONFIG(disable_fan_first_layers);
         int       fan_speed_new            = default_fan_speed >= 0 ? default_fan_speed : EXTRUDER_CONFIG(fan_always_on) ? min_fan_speed : 0;
 
-        feature_fan_speed.fill(0);
-        feature_fan_control.fill(false);
-        feature_fan_stock.fill(false);
+        feature_fans.fill(FeatureFan());
 
         if (disable_fan_first_layers <= 0 && full_fan_speed_layer > 0) {
             // When ramping up fan speed from disable_fan_first_layers to full_fan_speed_layer, force disable_fan_first_layers above zero,
@@ -1318,9 +1320,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
                     // As SuperSlicer: with the dynamic overhang fan speeds, the overhang perimeters have no fan speed of their own,
                     // the graph sets it where they stick out, elsewhere they keep the layer fan speed.
                     continue;
-                feature_fan_speed[size_t(role)]   = bridge_fan_speed;
-                feature_fan_control[size_t(role)] = bridge_fan_control;
-                feature_fan_stock[size_t(role)]   = true;
+                feature_fans[size_t(role)] = { bridge_fan_speed, bridge_fan_control, true };
             }
 
             // Features with a fan speed of their own (SuperSlicer): the fan speed is applied even if it is lower than the layer fan speed.
@@ -1331,9 +1331,7 @@ std::string CoolingBuffer::apply_layer_cooldown(
                         fan_speed = speed_up(fan_speed);
                     if (feature_fan_ramp_up(GCodeExtrusionRole(role)))
                         fan_speed = ramp_up(fan_speed);
-                    feature_fan_speed[role]   = fan_speed;
-                    feature_fan_control[role] = true;
-                    feature_fan_stock[role]   = false;
+                    feature_fans[role] = { fan_speed, true, false };
                 }
 #undef EXTRUDER_CONFIG
         } else { // fan disabled
@@ -1450,22 +1448,25 @@ std::string CoolingBuffer::apply_layer_cooldown(
         } else if (line->type & CoolingLine::TYPE_RESET_FAN_SPEED){
             change_extruder_set_fan();
             // Return to the fan speed of the feature being extruded.
-            if (own_feature_fan_role && feature_fan_control[size_t(*own_feature_fan_role)] && current_fan_speed != feature_fan_speed[size_t(*own_feature_fan_role)])
-                emit_fan(feature_fan_speed[size_t(*own_feature_fan_role)]);
+            if (own_feature_fan_role) {
+                const FeatureFan &fan = feature_fans[size_t(*own_feature_fan_role)];
+                if (fan.control && current_fan_speed != fan.speed)
+                    emit_fan(fan.speed);
+            }
         } else if (line->type & CoolingLine::TYPE_FEATURE_FAN_START) {
             own_feature_fan_role.reset();
-            if (const size_t role = size_t(line->feature_fan_role); feature_fan_control[role]) {
-                if (feature_fan_stock[role]) {
-                    emit_fan(feature_fan_speed[role]);
+            if (const FeatureFan &fan = feature_fans[size_t(line->feature_fan_role)]; fan.control) {
+                if (fan.stock) {
+                    emit_fan(fan.speed);
                 } else {
                     own_feature_fan_role = line->feature_fan_role;
-                    if (feature_fan_speed[role] != current_fan_speed)
-                        emit_fan(feature_fan_speed[role]);
+                    if (fan.speed != current_fan_speed)
+                        emit_fan(fan.speed);
                 }
             }
         } else if (line->type & CoolingLine::TYPE_FEATURE_FAN_END) {
             own_feature_fan_role.reset();
-            if (const size_t role = size_t(line->feature_fan_role); feature_fan_control[role]) {
+            if (const FeatureFan &fan = feature_fans[size_t(line->feature_fan_role)]; fan.control) {
                 // Don't restore the layer fan speed if the next feature sets a fan speed of its own anyway,
                 // to avoid toggling the fan in between features. The bridges without a fan speed of their own
                 // always restore the fan speed, as stock PrusaSlicer does.
@@ -1473,15 +1474,15 @@ std::string CoolingBuffer::apply_layer_cooldown(
                 for (size_t next_idx = line_idx + 1; next_idx < lines.size(); ++ next_idx) {
                     const CoolingLine &next = *lines[next_idx];
                     if (next.type & CoolingLine::TYPE_FEATURE_FAN_START) {
-                        const size_t next_role = size_t(next.feature_fan_role);
-                        next_feature_sets_fan  = feature_fan_control[next_role] && ! feature_fan_stock[next_role];
+                        const FeatureFan &next_fan = feature_fans[size_t(next.feature_fan_role)];
+                        next_feature_sets_fan      = next_fan.control && ! next_fan.stock;
                         break;
                     }
                     if (next.type & (CoolingLine::TYPE_FEATURE_FAN_END | CoolingLine::TYPE_SET_TOOL | CoolingLine::TYPE_SET_FAN_SPEED |
                                      CoolingLine::TYPE_RESET_FAN_SPEED | CoolingLine::TYPE_TOOLCHANGE_END))
                         break;
                 }
-                if (! next_feature_sets_fan && (feature_fan_stock[role] || current_fan_speed != m_fan_speed))
+                if (! next_feature_sets_fan && (fan.stock || current_fan_speed != m_fan_speed))
                     emit_fan(m_fan_speed);
             }
         } else if (line->type & CoolingLine::TYPE_TOOLCHANGE_END) {
