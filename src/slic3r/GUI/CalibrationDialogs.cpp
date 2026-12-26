@@ -530,9 +530,8 @@ static bool load_pressure_calibration(wxWindow *parent, const std::vector<Pressu
     }
     const bool placed = placements != nullptr && placements->size() == tests.size();
     if (placed) {
-        // Each frame on its bed, turned if so, its outline's minimum corner at its place (user 2026-11-05: as many per plate as
-        // possible), then the walls on their frame, all before the plater hears of any change: it must never slice the objects
-        // of the walls while they are only the base plate (an object without layers crashed the overhangs cut, 2026-11-05).
+        // Each frame on its bed, turned if so, its outline's minimum corner at its place, then the walls on their frame, all before the plater hears of any change: it must never slice the objects
+        // of the walls while they are only the base plate (an object without layers crashed the overhangs cut).
         const BoundingBoxf bed(config.opt<ConfigOptionPoints>("bed_shape")->values);
         for (size_t id_item = 0; id_item < tests.size(); ++ id_item) {
             const CalibrationPlacement &place = (*placements)[id_item];
@@ -550,7 +549,7 @@ static bool load_pressure_calibration(wxWindow *parent, const std::vector<Pressu
             if (! walls[id_item].empty())
                 pressure_calibration_build_walls(walls[id_item], config, settings, tests[id_item], id_of(id_item));
         }
-        // Neighbouring frames laid over each other by a border: printed once (user 2026-11-07).
+        // Neighbouring frames laid over each other by a border: printed once.
         pressure_calibration_share_borders(frames);
     }
     // How the test was made, as comments at the start of the first layer (Ellis writes them at the top of his G-code).
@@ -603,8 +602,8 @@ public:
         const auto number = [](double v) { return wxString::FromCDouble(v); };
         set_columns(4);
         // Ellis' tool: "Use your external perimeter speed from your slicer settings - if it's reasonably fast (>60mm/s)", "Match
-        // your thickest perimeter" (line width). The speed of the selected print profile (user 2026-10-26: the speed they print
-        // at), his 100 mm/s if it has none; line width 100 % (user, the widths of the user's profiles are the nozzle size).
+        // your thickest perimeter" (line width). The speed of the selected print profile (the speed the part prints
+        // at), his 100 mm/s if it has none; line width 100 % of the nozzle.
         const double ext_speed = current_config().get_abs_value("external_perimeter_speed");
         m_speed       = add_text(_L("Print speed (mm/s)"), _L("Speed of the bends. Default: the external perimeter speed of the selected print "
                                                               "profile, as Ellis recommends (\"if it's reasonably fast (>60mm/s)\"; if the "
@@ -786,7 +785,7 @@ private:
 // each test into the filament's adaptive_pressure_advance_model.
 // ------------------------------------------------------------------------------------------------------------------------
 
-// The tests of the calibrations (speed, acceleration, flow, nozzle, typed value), per filament (user 2026-11-05): section
+// The tests of the calibrations (speed, acceleration, flow, nozzle, typed value), per filament: section
 // ADAPTIVE_PA_SECTION of PrusaSlicer.ini, one key per filament preset. Before: one filament only, in the two keys below
 // (moved into the section the first time).
 static const char *ADAPTIVE_PA_SECTION      = "adaptive_pa_calibrations";
@@ -956,13 +955,13 @@ public:
         const DynamicPrintConfig config = current_config();
         const PressureCalibrationSettings ellis;
         const auto number = [](double v) { return wxString::FromCDouble(v); };
-        // The layer heights of the print settings (user 2026-11-01: the flow at the layer height the nozzle prints at), not Ellis'.
+        // The layer heights of the print settings (the flow at the layer height the nozzle prints at), not Ellis'.
         PressureCalibrationSettings defaults = ellis;
         defaults.line_ratio         = 100.;
         defaults.layer_height       = config.opt_float("layer_height");
         defaults.first_layer_height = config.get_abs_value("first_layer_height", defaults.layer_height);
         set_columns(4);
-        // Around the user's 0.02 to 0.03 (2026-11-01), by 0.001 as OrcaSlicer recommends (user 2026-11-01).
+        // Around 0.02 to 0.03, by 0.001 as OrcaSlicer recommends.
         m_start       = add_text(_L("Start value"), _L("Pressure advance of the first chevron (Ellis: 0)."), "0.01");
         m_end         = add_text(_L("End value"), _L("Pressure advance of the last chevron (Ellis: 0.08). OrcaSlicer: high enough to show "
                                                      "gaps at the corners of the slowest test."), "0.05");
@@ -1254,7 +1253,7 @@ protected:
                         gcode = restore + gcode;
             }, plan.ids, &plan.layout))
             return false;
-        // The G-code named after the accelerations (user 2026-11-07): "1500 6000 adaptive PA" and the additions of the output
+        // The G-code named after the accelerations: "1500 6000 adaptive PA" and the additions of the output
         // file name template.
         {
             std::string name;
@@ -1285,7 +1284,7 @@ private:
     CalibrationPlatesPreview *m_preview { nullptr };
 };
 
-// The results (user 2026-11-05): per row the acceleration of a calibration print (on its frames) and the best value of its tests 1, 2,
+// The results: per row the acceleration of a calibration print (on its frames) and the best value of its tests 1, 2,
 // 3...; the flows come from the kept tests (adaptive_pa_results()). "Add acceleration" adds a row, each row can be removed.
 class CalibrationAdaptivePAResultsDialog : public CalibrationDialog
 {
@@ -1305,7 +1304,7 @@ public:
     {
         const int                em     = em_unit();
         const DynamicPrintConfig config = current_config();
-        // The selected filament and the printer's nozzle (user 2026-11-05: the calibrations are kept per filament and nozzle).
+        // The selected filament and the printer's nozzle (the calibrations are kept per filament and nozzle).
         m_nozzle = nozzle_diameter(config);
         m_kept   = adaptive_pa_kept(m_filament);
         // The filament's measurements of accelerations without kept tests (e.g. calibrated on another computer), with their flows.
@@ -1331,8 +1330,8 @@ public:
                                 format_wxstr(_L("Measurements saved in the filament for this nozzle (what slicing uses): %1% mm/s²."), number_list(measured))));
         GetSizer()->Insert(1, sub, 0, wxLEFT | wxRIGHT, em);
 
-        // How to read the chevrons (user 2026-11-05: "what to look for when choosing a value and how to break tiebreakers"; the
-        // drawings were removed the same day, too exaggerated). From Ellis' Print Tuning Guide (pattern method, introduction) and
+        // How to read the chevrons: what to look for when choosing a value and how to break ties, in words (drawings
+        // exaggerated too much). From Ellis' Print Tuning Guide (pattern method, introduction) and
         // OrcaSlicer's adaptive PA wiki.
         {
             auto *box = new wxStaticBoxSizer(wxVERTICAL, this, _L("Reading the chevrons"));
@@ -1369,7 +1368,7 @@ public:
         add->Bind(wxEVT_BUTTON, [this](wxCommandEvent &) { add_row(0., {}); relayout(); });
         GetSizer()->Add(add, 0, wxLEFT | wxTOP, em);
 
-        // The accelerations the print profiles print at with this printer and filament (user 2026-11-05), against the calibrated ones.
+        // The accelerations the print profiles print at with this printer and filament, against the calibrated ones.
         auto *profiles_title = new wxStaticText(this, wxID_ANY, _L("Accelerations your print profiles use with this printer and filament"));
         profiles_title->SetFont(profiles_title->GetFont().Bold());
         GetSizer()->Add(profiles_title, 0, wxLEFT | wxRIGHT | wxTOP, em);

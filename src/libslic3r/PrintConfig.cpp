@@ -2133,7 +2133,7 @@ void PrintConfigDef::init_fff_params()
                      "Helps with wavy infill (gyroid), where the automatic direction can run along the infill lines "
                      "(PrusaSlicer issue #14957). Off: stock behaviour.");
     def->mode = comAdvanced;
-    // On by default (user, 2026-10-15): the one fork option whose default changes stock output.
+    // On by default, the user's choice: one of the two fork defaults that change stock output (the golden test turns it off).
     def->set_default_value(new ConfigOptionBool(true));
 
     def = this->add("align_infill_direction_to_model", coBool);
@@ -3254,7 +3254,7 @@ void PrintConfigDef::init_fff_params()
     def->min = 0;
     def->max_literal = 1;
     def->mode = comAdvanced;
-    // 15 % (user, 2026-10-24): changes stock output, as internal_bridge_shortest_span; the golden test turns it off.
+    // 15 %, the user's choice: changes stock output, as internal_bridge_shortest_span; the golden test turns it off.
     def->set_default_value(new ConfigOptionFloatOrPercent(15, true));
 
     // SuperSlicer (overhangs cut): the slices are cut so that no layer sticks out past the layer below by more than this.

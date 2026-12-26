@@ -205,7 +205,7 @@ static std::string num(double value)
     return buf;
 }
 
-// An engraved value: 4 decimals without the leading 0, ".0225" (user 2026-11-07: SuperSlicer's std::to_string(), "0.022500", was
+// An engraved value: 4 decimals without the leading 0, ".0225" (SuperSlicer's std::to_string(), "0.022500", is
 // hard to read). Rounded to 4 decimals.
 std::string pressure_calibration_engraved_value(double value)
 {
@@ -219,7 +219,7 @@ std::string pressure_calibration_engraved_value(double value)
 
 std::string pressure_calibration_object_name(const PressureCalibrationTest &test, size_t id_item)
 {
-    // With an acceleration (adaptive PA calibration) the acceleration first, then the test number (user 2026-11-07: to pick the
+    // With an acceleration (adaptive PA calibration) the acceleration first, then the test number (to pick the
     // objects to exclude at a glance), e.g. "1500 3 PA test ExternalPerimeter 300 mm/s ...".
     std::string name = test.acceleration > 0. ?
         num(test.acceleration) + " " + std::to_string(id_item) + " PA test " + test.role :
@@ -296,7 +296,7 @@ static indexed_triangle_set prism(const ExPolygons &polys, double z0, double z1)
 
 // The width of a border of the frame: SuperSlicer's 4 lines of the first layer flow (the first layer width, else the
 // perimeter width, else the default width) and an overlap. Without the overlap (Ellis' frame) the 4 lines fill it exactly: with
-// it PrusaSlicer printed a line of gap fill in the middle of every border (0.11 mm wide on the user's profile, 2026-10-26).
+// it PrusaSlicer printed a line of gap fill in the middle of every border (0.11 mm wide with a 0.4 mm nozzle).
 static double frame_border(const DynamicPrintConfig &config, bool superslicer_overlap)
 {
     const double nozzle             = config.opt<ConfigOptionFloats>("nozzle_diameter")->get_at(0);
@@ -364,7 +364,7 @@ struct EllisChevrons
         return { poly };
     }
     // The same with the arms running over the frame, the left one to left_end, the right one to right_end, cut there square to
-    // the edge (above the first layer, user 2026-10-25/26).
+    // the edge (above the first layer).
     Polygons wall(const Vec2d &center, int k, double side, double left_end, double right_end) const
     {
         const Vec2d a = apex(center, k);
@@ -407,11 +407,11 @@ void pressure_calibration_build_walls(const std::vector<ModelObject*> &walls, co
         for (size_t j = 0; j < test.values.size(); ++ j) {
             // In the coordinates of the base (as calibration_add_part() places the parts of the frame).
             const Vec2d  center(X_OFFSET_90_BEND + object->origin_translation.x(), double(j) * chevrons.pitch + object->origin_translation.y());
-            // The first layer: the ends a line width into the frame (half a line width before 2026-11-07: the starts of the lines,
-            // after the travel, stopped short of the left border on the print, user 2026-11-07), both ends, the slicer chooses the
+            // The first layer: the ends a line width into the frame (with half a line width the starts of the lines,
+            // after the travel, stopped short of the left border on the print), both ends, the slicer chooses the
             // direction of each line; above it (no frame there) the arms over the frame: the left ones over the whole left border,
             // to its outer edge, the right ones as far into the tab (over its perimeters, short of the numbers 2 mm from the box).
-            // The layers above are anchored by the whole border (user 2026-10-25, the right side 2026-10-26).
+            // The layers above are anchored by the whole border.
             const double z0    = object->origin_translation.z();
             const double half  = chevrons.box_size.x() / 2. - chevrons.width / 2. + border;
             // Half a line width further along x: the arms are at 45°.
@@ -445,18 +445,18 @@ void pressure_calibration_build_walls(const std::vector<ModelObject*> &walls, co
         oc.set_key_value("overhangs",                          new ConfigOptionBool(false));
         oc.set_key_value("enable_dynamic_overhang_speeds",     new ConfigOptionBool(false));
         // No overhangs cut either: with the print settings' overhangs_max_slope it cut the arms above the first layer back to the
-        // first layer's (the frame below is another object), so they never ran over the frame (user's 35 %, 2026-11-07).
+        // first layer's (the frame below is another object), so they never ran over the frame (seen with 35 %).
         oc.set_key_value("overhangs_max_slope",                new ConfigOptionFloatOrPercent(0., false));
         oc.set_key_value("fill_density",                       new ConfigOptionPercent(0));
         oc.set_key_value("top_solid_layers",                   new ConfigOptionInt(0));
         oc.set_key_value("bottom_solid_layers",                new ConfigOptionInt(0));
         oc.set_key_value("brim_width",                         new ConfigOptionFloat(0));
-        // The walls of this test island by island, each chevron's walls together (Ellis' and OrcaSlicer's order, user 2026-11-05).
+        // The walls of this test island by island, each chevron's walls together (Ellis' and OrcaSlicer's order).
         // One number per test: the acceleration and the test number.
         oc.set_key_value("calibration_print_group", new ConfigOptionInt(int(std::lround(test.acceleration)) * 100 + int(id_item) + 1));
-        // PrusaSlicer's default Arachne settings: with a small minimum bead width (the user's 40 %, filter deviation 5 %) Arachne
+        // PrusaSlicer's default Arachne settings: with a small minimum bead width (40 %, filter deviation 5 %) Arachne
         // splits the slightly thicker inside of the corner into two thin beads: the line stops before the corner, travels
-        // and a blob is printed at the corner on its own (found on the user's profile, 2026-10-23).
+        // and a blob is printed at the corner on its own.
         for (const char *key : { "min_bead_width", "min_feature_size", "wall_transition_length", "wall_transition_filter_deviation",
                                  "wall_transition_angle", "wall_distribution_count", "arachne_classic_outer_wall" })
             oc.set_key_value(key, FullPrintConfig::defaults().option(key)->clone());
@@ -545,7 +545,7 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
     const double z_scaled_model_height = initial_model_height * (first_layer_height / initial_model_height);
     const double first_layer_border   = frame_border(config, ! ps.ellis_bends);
     // Between the numbers and the inner (the ends of the bends) and outer edges of the tab (SuperSlicer: a nozzle on the inner
-    // side, about none on the outer one; user 2026-10-25: "the frame that has the numbers is too small").
+    // side, about none on the outer one, which made the tab with the numbers too small).
     const double tab_margin           = 2.;
     // On the outer edge of the tab at least a border and half a nozzle: the adaptive PA calibration lays the left border of the
     // next frame over it (pressure_calibration_share_borders()), the numbers stay clear of it.
@@ -627,8 +627,8 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
             pressure_calibration_command(flavor, test.smooth_time) + std::to_string(test.values[nb]) + " ; " + settings.comment + "\n"));
     }
 
-    // The label of the test, on the row under the values: its number, and with an acceleration (adaptive PA calibration, user
-    // 2026-11-05) the acceleration, with the number on a row of its own above it (user 2026-12-19: beside it, "2 25000", the
+    // The label of the test, on the row under the values: its number, and with an acceleration (adaptive PA calibration)
+    // the acceleration, with the number on a row of its own above it (beside it, "2 25000", the
     // number reached the left edge of the tab, under the border of the next frame). Characters one step apart, as the digits
     // of the values.
     const double      number_step = xy_scaled_number_x + nozzle;
@@ -665,8 +665,8 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
                 // One solid part, the outer rectangle without the inner one. The left border and the tab reach half a line width
                 // into the chevrons (other objects), anchoring the ends of the lines: 0.13 mm overlap with the frame's lines on the
                 // user's profile, as Ellis' pattern (0.132 mm; a whole line width: 0.36 mm; touching only, the lines stopped
-                // 0.09 mm short). The frame is not cut around the walls (user 2026-10-25: "the frame should be a solid line",
-                // "Maybe half a line width instead").
+                // 0.09 mm short). The frame is not cut around the walls: it is a solid line,
+                // half a line width into them.
                 // As wide as the other borders: half a line wider, it printed a line of gap fill.
                 const double left_outer  = box_left + chevrons.width / 2. - first_layer_border;
                 const double left_inner  = box_left + chevrons.width / 2.;
@@ -727,7 +727,7 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
         const double      ypos   = bend.y() + xy_scaled_90_bend_y / 2. - xy_scaled_number_y / 2. + nozzle * 3.;
         const double      space  = xy_scaled_number_x / 2. + nozzle + xy_scaled_number_x / 2.;
         // As wide as the strokes of the digits (0.4 of 2 mm), printed as they are (a thin wall). SuperSlicer's 0.6 mm was too wide
-        // for a thin wall and too narrow for a loop: PrusaSlicer left the point out (user 2026-10-25).
+        // for a thin wall and too narrow for a loop: PrusaSlicer left the point out.
         const double      point_width = 0.4 * xyz_scale * scale_role;
         struct Glyph { std::string file; Vec3d pos; Vec3d scale; double left; double right; };
         std::vector<Glyph> glyphs;
@@ -768,7 +768,7 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
     oc.set_key_value("bottom_fill_pattern",            new ConfigOptionEnum<InfillPattern>(ipMonotonic));
     oc.set_key_value("thin_walls",                     new ConfigOptionBool(true));
     oc.set_key_value("bottom_solid_layers",            new ConfigOptionInt(1));
-    // Not in SuperSlicer: a 5 mm brim on the outside of the frame for adhesion, whatever the print settings (user 2026-11-01).
+    // Not in SuperSlicer: a 5 mm brim on the outside of the frame for adhesion, whatever the print settings.
     // The objects of Ellis' walls have none.
     oc.set_key_value("brim_width",                     new ConfigOptionFloat(PRESSURE_CALIBRATION_BRIM_WIDTH));
     oc.set_key_value("brim_type",                      new ConfigOptionEnum<BrimType>(btOuterOnly));
@@ -780,8 +780,7 @@ static bool pressure_calibration_build_impl(ModelObject &base, const DynamicPrin
     oc.set_key_value("only_one_perimeter_first_layer", new ConfigOptionBool(false));
     oc.set_key_value("seam_position",                  new ConfigOptionEnum<SeamPosition>(spRear));
     // Not in SuperSlicer: classic perimeters, lines of the exact width as Ellis' pattern. Arachne widens the inner loop and
-    // adds a tiny loop with its own retract / travel 1 mm from the corner of every bend (compared with Ellis' pattern on the
-    // user's profile, 2026-10-23).
+    // adds a tiny loop with its own retract / travel 1 mm from the corner of every bend (compared with Ellis' pattern).
     oc.set_key_value("perimeter_generator",            new ConfigOptionEnum<PerimeterGeneratorType>(PerimeterGeneratorType::Classic));
     oc.set_key_value("top_solid_layers",               new ConfigOptionInt(0));
     if (ps.ellis_bends) {
@@ -981,7 +980,7 @@ static bool overlaps(const BoundingBoxf &a, const BoundingBoxf &b)
     return a.min.x() < b.max.x() - EPSILON && a.max.x() > b.min.x() + EPSILON && a.min.y() < b.max.y() - EPSILON && a.max.y() > b.min.y() + EPSILON;
 }
 
-// Tidy rows (user 2026-11-05: "on a single accel test they should still be organized nicely"): the frames in their order (the
+// Tidy rows, also for a single acceleration: the frames in their order (the
 // tests 1, 2, 3 of each acceleration), all upright or all turned, left to right, a new row when the bed is full or (per_group) at
 // every new group (acceleration), a new bed when the rows are; past the zones.
 static CalibrationLayoutResult calibration_layout_rows(const std::vector<Vec2d> &sizes, const std::vector<int> &groups, const BoundingBoxf &bed,
@@ -1107,7 +1106,7 @@ std::vector<CalibrationPlacement> calibration_layout(const std::vector<Vec2d> &s
 {
     if (sizes.empty())
         return {};
-    // User 2026-11-07: neighbouring frames share a border and the brim, the chevrons still apart. In the rows the frames side by
+    // Neighbouring frames share a border and the brim, the chevrons still apart. In the rows the frames side by
     // side along their x (the tab of one, the left border of the next) overlap by a border, the rows touch (a top and a bottom
     // border, each a ring of its own: pressure_calibration_share_borders() cuts the border from the tab). The packed layout
     // (MaxRects, for fewer beds) has the frames touching.
@@ -1180,7 +1179,7 @@ void pressure_calibration_share_borders(const std::vector<ModelObject*> &frames)
             for (const auto &[cut, by] : { std::make_pair(&all[i], &all[j]), std::make_pair(&all[j], &all[i]) }) {
                 // Cut by the other frame's outer outline (its hole filled), so nothing of this one is left inside the other's
                 // hole, and without the slivers of the round-off where the outlines meet: they made two pieces (0.002 mm² with
-                // the user's 165 / 300 mm/s frames at 5500, 2026-12-19), no cut, the frames overlapped (G-code path conflict).
+                // frames of 165 and 300 mm/s at 5500 mm/s2), no cut, the frames overlapped (G-code path conflict).
                 ExPolygons solid;
                 for (const ExPolygon &p : by->outline)
                     solid.emplace_back(p.contour);

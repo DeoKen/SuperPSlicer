@@ -211,7 +211,7 @@ void PrintObject::apply_floating_hole_bridges(bool after_cut, FloatingHoleWarnin
             const PrintRegionConfig &config = f.layerm->region().config();
             if (! config.floating_hole_bridges.value) {
                 // The overhangs cut leaves the ceiling as the model has it (PrusaSlicer's bridge over the void): bridges
-                // under floating holes are this option's job (user, 2026-10-30).
+                // under floating holes are this option's job.
                 append(layer->floating_hole_zones, ExPolygons{ ExPolygon(f.void_area) });
                 // Width of the hole: largest of its widths over the directions.
                 double w = 0.;

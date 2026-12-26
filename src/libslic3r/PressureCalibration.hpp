@@ -17,7 +17,7 @@ namespace Slic3r {
 class ModelObject;
 class ModelVolume;
 
-// The brim on the outside of the frame of every pressure calibration (mm; user 2026-11-01).
+// The brim on the outside of the frame of every pressure calibration (mm).
 constexpr double PRESSURE_CALIBRATION_BRIM_WIDTH = 5.;
 
 // One test (one row of the dialog).
@@ -105,7 +105,7 @@ bool pressure_calibration_build(ModelObject &base, const DynamicPrintConfig &con
                                 const PressureCalibrationTest &test, size_t id_item, const std::string &resources_dir);
 
 // The size (mm, without the brim) of the frame of a test as pressure_calibration_build() makes it (Ellis' chevrons: the walls stay
-// inside it), without loading the parts from model files: for the layout of the calibration (user 2026-11-05).
+// inside it), without loading the parts from model files: for the layout of the calibration.
 Vec2d pressure_calibration_frame_size(const DynamicPrintConfig &config, const PressureCalibrationSettings &settings,
                                       const PressureCalibrationTest &test, size_t id_item);
 
@@ -117,10 +117,10 @@ struct CalibrationPlacement
     Vec2d position { Vec2d::Zero() };
     bool  turned { false };
 };
-// The frames (sizes without the brim) on as few beds as possible (user 2026-11-05: as many per plate as possible): each frame's brim
-// inside the bed with 1 mm to spare and clear of the keep-out zones (grown by their clearance); no brim between the frames (user
-// 2026-11-07: they share the border and the brim). turn: frames may be turned 90° (the arms of Ellis' chevrons stay at ±45°, the
-// same test). The tidiest layout (user 2026-11-05: "organized nicely"): rows in the order of the frames (groups: the acceleration
+// The frames (sizes without the brim) on as few beds as possible: each frame's brim
+// inside the bed with 1 mm to spare and clear of the keep-out zones (grown by their clearance); no brim between the frames (they
+// share the border and the brim). turn: frames may be turned 90° (the arms of Ellis' chevrons stay at ±45°, the
+// same test). The tidiest layout: rows in the order of the frames (groups: the acceleration
 // of each frame, a row each if they fit), all upright, else all turned, the frames of a row overlapping by shared_border along
 // their x (pressure_calibration_share_borders()), the rows touching; else, when it needs fewer beds, MaxRects (best short side
 // fit, the frames touching) over many orders of the frames, the largest first, seeded (the same input gives the same layout).
@@ -147,14 +147,14 @@ void pressure_calibration_print_config(DynamicPrintConfig &print);
 // per speed and acceleration, Klipper only. Orca's recommendation: the external perimeter, perimeter and fastest infill speeds, at
 // the slowest and fastest print accelerations.
 
-// The default speeds (mm/s, sorted, without duplicates; user 2026-11-01): the small perimeter speed (the slowest walls), the fastest
+// The default speeds (mm/s, sorted, without duplicates): the small perimeter speed (the slowest walls), the fastest
 // speed of the print settings (perimeters, infill, solid infill, top solid infill) capped by the max volumetric speeds, and
 // halfway between them. config: with the settings applied.
 std::vector<double> adaptive_pa_default_speeds(const DynamicPrintConfig &config, const PressureCalibrationSettings &settings);
 // Klipper's max accel of the filament's speed mode (klipper_max_accel_slow / _fast, else klipper_max_accel): what the printer
 // prints at without an acceleration command.
 double adaptive_pa_speed_mode_accel(const DynamicPrintConfig &config);
-// The default accelerations (mm/s², sorted, without duplicates; user 2026-11-01): 25 % of the Klipper max accel of the slow speed
+// The default accelerations (mm/s², sorted, without duplicates): 25 % of the Klipper max accel of the slow speed
 // mode, the acceleration the filament prints at (the default acceleration, 0: adaptive_pa_speed_mode_accel()) and the Klipper
 // max accel of the fast speed mode.
 std::vector<double> adaptive_pa_default_accelerations(const DynamicPrintConfig &config);
@@ -181,8 +181,8 @@ struct AdaptivePAPoint
 // The model text, one "PA,flow,acceleration" line per point (Orca's format), sorted by acceleration and flow.
 std::string adaptive_pa_model(std::vector<AdaptivePAPoint> points);
 
-// The model of a filament holds one section per nozzle diameter (user 2026-11-01: the filaments are shared by the 0.25 to 0.6 mm
-// nozzles), each headed by "; nozzle <diameter>" with Orca's lines under it. Lines before the first header belong to no nozzle.
+// The model of a filament holds one section per nozzle diameter (a filament is used with
+// several nozzles), each headed by "; nozzle <diameter>" with Orca's lines under it. Lines before the first header belong to no nozzle.
 std::string adaptive_pa_nozzle_header(double nozzle);
 // The lines of the section of a nozzle, empty if there is none.
 std::string adaptive_pa_model_section(const std::string &model, double nozzle);
@@ -206,15 +206,15 @@ std::string                 adaptive_pa_tests_serialize(const std::vector<Adapti
 std::vector<AdaptivePATest> adaptive_pa_tests_deserialize(const std::string &text);
 // The kept tests of a filament with the tests of one print (all of one nozzle and acceleration) instead of the kept ones of that
 // nozzle and acceleration, sorted by nozzle and acceleration (the order of the prints' test numbers kept); the other nozzles'
-// and accelerations' tests stay (user 2026-11-05: kept per filament, the filaments are shared by the nozzles).
+// and accelerations' tests stay: they are kept per filament, which is used with several nozzles.
 std::vector<AdaptivePATest> adaptive_pa_tests_merge(const std::vector<AdaptivePATest> &kept, const std::vector<AdaptivePATest> &print);
 
 // The measurements of a nozzle in a filament's adaptive_pressure_advance_model (its section, adaptive_pa_model_section()) as tests,
-// for the accelerations kept has no tests of (user 2026-11-05: the results dialog shows them when the kept tests are gone, e.g.
+// for the accelerations kept has no tests of (the results dialog shows them when the kept tests are gone, e.g. on
 // another computer): speed 0 (unknown), the flow, acceleration and value of each line, in the order of the flows.
 std::vector<AdaptivePATest> adaptive_pa_tests_from_model(const std::vector<AdaptivePATest> &kept, const std::string &model, double nozzle);
 
-// The accelerations the adaptive pressure advance uses for the features of a print (doc section 46; user 2026-11-05: shown in the
+// The accelerations the adaptive pressure advance uses for the features of a print (doc section 46; shown in the
 // results so the calibrated accelerations can be checked against the print profiles). config: the full config with the print
 // preset. Default acceleration 0 (no acceleration commands): one entry, the Klipper max accel of the filament's speed mode.
 // Otherwise per feature its acceleration as GCodeGenerator::_extrude() resolves it (a percentage of the default acceleration,
@@ -227,7 +227,7 @@ struct AdaptivePAPrintAcceleration
 std::vector<AdaptivePAPrintAcceleration> adaptive_pa_print_accelerations(const DynamicPrintConfig &config);
 
 // The kept tests of one calibration print (a nozzle and an acceleration, within 0.5 mm/s²), as indices into kept in the order of
-// their frames: the test numbered 1 on its frame first (user 2026-11-05: each print numbers its tests 1, 2, 3... in the order of the
+// their frames: the test numbered 1 on its frame first (each print numbers its tests 1, 2, 3... in the order of the
 // speeds typed; the kept tests of an acceleration keep that order).
 std::vector<size_t> adaptive_pa_calibration_tests(const std::vector<AdaptivePATest> &kept, double nozzle, double acceleration);
 // The accelerations of the kept calibrations of a nozzle, sorted.
@@ -240,7 +240,7 @@ struct AdaptivePAResultRow
     double              acceleration;
     std::vector<double> pa;
 };
-// The model points of the results (user 2026-11-05: the user types the acceleration and the values, the flows come from the kept
+// The model points of the results (the acceleration and the values are typed, the flows come from the kept
 // tests): each row's values with the flow and acceleration of its tests. The typed values go into kept (pa of the tests of the
 // nozzle, -1 for the ones without a value). Empty with error set when: a row's acceleration has no kept calibration for the nozzle,
 // a value is for a test number the print didn't have, two rows have the same acceleration, a row has a single value (the model
@@ -248,7 +248,7 @@ struct AdaptivePAResultRow
 std::vector<AdaptivePAPoint> adaptive_pa_results(std::vector<AdaptivePATest> &kept, double nozzle, const std::vector<AdaptivePAResultRow> &rows,
                                                  std::string &error);
 // The typed values of a nozzle (kept after adaptive_pa_results()) that go against OrcaSlicer's rule "the optimal pressure advance
-// value is less the faster you print and the higher the acceleration" (user 2026-11-05: a warning, a misread chevron): a test
+// value is less the faster you print and the higher the acceleration" (a warning: probably a misread chevron): a test
 // with a higher value than a test of lower flow at the same acceleration, or than the test of the same speed at a lower
 // acceleration. One line each, empty if none.
 std::vector<std::string> adaptive_pa_results_warnings(const std::vector<AdaptivePATest> &kept, double nozzle);

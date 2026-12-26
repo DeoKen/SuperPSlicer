@@ -232,7 +232,7 @@ static ConstPrintObjectPtrs get_top_level_objects_with_brim(const Print &print, 
     }
 
     // Fork fix: the union above keeps no point of an object between two others in an exactly aligned row (touching objects, e.g. the
-    // frames of the adaptive PA calibration, user 2026-12-19): it got no brim. An object not found with a part of an island outside
+    // frames of the adaptive PA calibration): it got no brim. An object not found with a part of an island outside
     // of the islands of all the others is top level too.
     std::vector<BoundingBox> island_boxes;
     island_boxes.reserve(islands.size());

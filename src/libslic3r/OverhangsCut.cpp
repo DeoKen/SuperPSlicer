@@ -162,8 +162,8 @@ ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons
             continue;
         // And it reaches away from the support: a line across the inside of a curve touches the same curved wall at both
         // ends and stays close to it (its middle at most the sagitta away, a small part of its length); a bridge across
-        // a gap has its middle half the gap away (user, 2026-11-15: such chords on a slot were kept as bridges in random
-        // pieces).
+        // a gap has its middle half the gap away. Without this test such chords on a slot were kept as bridges in random
+        // pieces.
         {
             const Lines over = intersection_ln(Lines{ line }, area_polys);
             const Line *longest = nullptr;
@@ -221,7 +221,7 @@ ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons
     return intersection_ex(covered, ExPolygons{ area });
 }
 
-// Flat faces of the model (user, 2026-11-15): where the model's own outline jumps out in one layer after a wall that didn't
+// Flat faces of the model: where the model's own outline jumps out in one layer after a wall that didn't
 // move, the model has a horizontal face there (a groove ceiling, a ledge, a tunnel ceiling, a mushroom top): nothing to
 // make steeper, it is left as sliced. Decided on the model's slices only (this layer, the one below and the one under it),
 // per piece of the model's overhang:
@@ -279,8 +279,8 @@ ExPolygons overhangs_cut_flat_faces(const ExPolygons &uncut, const ExPolygons &l
     return union_ex(out);
 }
 
-// Where the cut may act (user, 2026-11-16: "overhangs max slope should only apply to holes"; a 45 degree chamfer under a box
-// hanging off a wall was cut, it is a regular overhang). Decided on the model's own slices (`model`, all layers as sliced),
+// Where the cut may act: only in holes. A 45 degree chamfer under a box hanging off a wall is a regular overhang and is not
+// cut. Decided on the model's own slices (`model`, all layers as sliced),
 // per layer the area (a little grown) where the layer may be cut:
 // - horizontal holes and arch tunnels, which close from both sides: an overhang of the model (past the slope) whose front, the
 //   empty space it grows into, is a gap of the layer narrower than 2 r (filled by a closing of radius r, r 1..32 mm) that the model closes over
@@ -446,10 +446,9 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
                     }
                 }
             }
-            // At least 1 mm of it: raised lettering 0.4 mm off a wall has tiny arches inside its letters (user, 2026-11-16:
-            // leave those alone).
-            // Only holes close to horizontal (user, 2026-11-21, ExitModule_+Y: a 6 mm hole rising at about 25 degrees was cut
-            // into ragged ends, slivers and a pocket closed by a bridge; "leave slanted holes alone"). The fronts of a
+            // At least 1 mm of it: raised lettering 0.4 mm off a wall has tiny arches inside its letters, they are left alone.
+            // Only holes close to horizontal: a 6 mm hole rising at about 25 degrees was cut into ragged ends, slivers and a
+            // pocket closed by a bridge, slanted holes are printed as sliced. The fronts of a
             // horizontal hole or an arch all face across it (their normals along one line, both ways); the top end of a
             // slanted hole's section (an ellipse moving along the hole every layer) is a front fanning around the end. Spread
             // of the normals = smaller / larger eigenvalue of the sum of n n^T: 0 for a horizontal hole, 0.1 for a 6 mm hole
@@ -501,7 +500,7 @@ void overhangs_cut_canonical(ExPolygons &expolygons)
 // Ported from SuperSlicer PrintObject::_max_overhang_threshold() (2.7.63): cuts the region slices, layer by layer from the
 // bottom, so that no layer sticks out past the layer below by more than overhangs_max_slope, except over areas that can be
 // bridged (overhangs_bridge_threshold). SuperSlicer's overhangs_bridge_upper_layers (leave empty what a bridge of the next
-// layers will cover) was ported and removed on 2026-10-30: it only made those bridges a little longer.
+// layers will cover) is not ported: it only made those bridges a little longer.
 // Runs after slice_volumes() (after the XY and hole compensations), before the slices are backed up; sequential, each layer
 // uses the cut layer below.
 bool PrintObject::apply_overhangs_cut()
@@ -521,7 +520,7 @@ bool PrintObject::apply_overhangs_cut()
     for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id)
         enabled |= enlargement_of(this->printing_region(region_id)) > 0;
     // An object that sliced to nothing has no layers: slice_volumes() deleted its empty layers, and front() of the emptied vector
-    // read a deleted layer (crash slicing the adaptive PA calibration, 2026-11-05: an object of the walls before they were built).
+    // read a deleted layer (a crash with the walls of the adaptive PA calibration before they were built).
     if (! enabled || m_layers.empty())
         return false;
 
@@ -593,9 +592,9 @@ bool PrintObject::apply_overhangs_cut()
                     // Rings around an opening that closes further up are slopes, decided on the whole ring: the filter below
                     // breaks a thin ring into arcs, which have no hole any more and were bridged by chords (flat sides).
                     // Holes of the layer that stay open (a screw hole) and float: at least half of the hole's edge over
-                    // nothing in the layer below. A hole opening on a supported floor is not one (user, 2026-11-16: the
-                    // curved floor of a pocket on Raiser.stl opened into the strip the cut still owed under a 45 degree
-                    // chamfer, and the whole strip was kept in one layer as a bridge with overhang perimeters).
+                    // nothing in the layer below. A hole opening on a supported floor is not one: the curved floor of a
+                    // pocket opened into the strip the cut still owed under a 45 degree chamfer, and the whole strip was
+                    // kept in one layer as a bridge with overhang perimeters.
                     // The layer below grown by a quarter of a line width: a hole edge right on the edge of the layer below
                     // (a pocket's wall going straight up) is supported, not over air.
                     const Polygons lower_touch = offset(lower_layer->lslices, 0.25f * float(spacing));
@@ -675,7 +674,7 @@ bool PrintObject::apply_overhangs_cut()
                         // Around a hole that stays open (a screw hole over a counterbore or a countersink, also one the cut
                         // left floating): kept as the model has it, PrusaSlicer bridges it in one layer. No bridges of the
                         // cut beside the hole and across it: bridge layers under a floating hole are "Support floating
-                        // holes"' job (user, 2026-10-30; the cut had printed bands and a square around the hole).
+                        // holes"' job (the cut had printed bands and a square around the hole).
                         if (! intersection(to_polygons(expoly), near_open_hole).empty()) {
                             bridged_area.push_back(expoly);
                             continue;
