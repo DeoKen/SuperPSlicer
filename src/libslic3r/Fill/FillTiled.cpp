@@ -3,11 +3,13 @@
 #include "FillTiled.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cassert>
 #include <cstdint>
 #include <limits>
 #include <map>
+#include <numeric>
 #include <utility>
 
 #include <boost/log/trivial.hpp>
@@ -315,7 +317,8 @@ void merge_narrow_pieces(std::vector<Piece> &pieces, const double line_spacing, 
 // How far the lines of a tile overlap the outline of the tiles, scaled. angle_sin: sine of the angle between the lines and the border.
 // Lines turning around at a border leave a small triangle between them and the border. It is closed when the round corners of the
 // lines meet at the edge of the outline. Lines parallel to the outline lie next to it as next to each other.
-double outline_overlap(const double angle_sin, const double spacing, const double width)
+// margin: added to it, as printed lines are narrower at their ends than planned, see infill_overlap.
+double outline_overlap(const double angle_sin, const double spacing, const double width, const double margin)
 {
     // Parallel, the same limit as in fit_lines().
     if (angle_sin < 0.035)
@@ -324,7 +327,9 @@ double outline_overlap(const double angle_sin, const double spacing, const doubl
     const double overlap = 0.5 * spacing - corners - 0.5 * (width - spacing);
     // The triangles are larger where the lines are slanted to the border. Limited, as only every second pair of lines leaves one: what is
     // left of them is about as small as at the perimeters.
-    return std::clamp(overlap / angle_sin, 0., 0.35 * spacing);
+    const double closed = std::clamp(overlap / angle_sin, 0., 0.35 * spacing);
+    // The lines end inside of the outline, they don't reach the next tile.
+    return std::min(closed + margin / angle_sin, 0.8 * spacing);
 }
 
 // Lines at a few degrees to the outline leave a long thin gap next to it: the angle to turn them by, so they are parallel to the longest
@@ -356,7 +361,7 @@ Polylines clip_borders(const Lines &borders, const Polygons &clip, bool inside)
 }
 
 // The part of a tile left for its lines, inside of the outline printed along borders. normal: direction across the lines.
-ExPolygons inside_outline(const ExPolygon &expolygon, const Polylines &borders, const Piece &piece, const double normal, const double spacing, const double width)
+ExPolygons inside_outline(const ExPolygon &expolygon, const Polylines &borders, const Piece &piece, const double normal, const double spacing, const double width, const double margin)
 {
     // Segments of the border by their overlap.
     std::map<int64_t, Polylines> segments;
@@ -368,13 +373,367 @@ ExPolygons inside_outline(const ExPolygon &expolygon, const Polylines &borders, 
             const double length = v.norm();
             if (length == 0.)
                 continue;
-            const double overlap = outline_overlap(std::abs(across.dot(v)) / length, spacing, width);
+            const double overlap = outline_overlap(std::abs(across.dot(v)) / length, spacing, width, margin);
             segments[int64_t(std::lround(100. * overlap / spacing))].emplace_back(border.points[i - 1], border.points[i]);
         }
     Polygons outline;
     for (const auto &[overlap, lines] : segments)
         append(outline, offset(lines, float((0.5 - 0.01 * double(overlap)) * spacing), ClipperLib::jtSquare, 0., ClipperLib::etOpenSquare));
     return diff_ex(ExPolygons{ expolygon }, outline);
+}
+
+struct FilledPart {
+    Polylines polylines;
+    coordf_t  spacing;
+};
+
+// Cuts the lines of a tile into the lines and their connections along the border, printed in one go, the connections thicker.
+void append_with_thick_turns(std::vector<FilledPart> &parts, const Polylines &polylines, const Piece &piece, const double normal, const coordf_t spacing)
+{
+    static constexpr const double turn_flow     = 1.3;
+    static constexpr const double max_flow      = 1.6;
+    const double                  spacing_scaled = scale_(spacing);
+    for (const Polyline &polyline : polylines) {
+        // First point, length and kind of the lines and connections.
+        struct Run { size_t first, last; double length; bool turn; };
+        std::vector<Run> runs;
+        for (size_t i = 1; i < polyline.size(); ++ i) {
+            const Vec2d a      = polyline.points[i - 1].cast<double>();
+            const Vec2d v      = polyline.points[i].cast<double>() - a;
+            const Vec2d across = piece.arcs ? Vec2d((a + 0.5 * v - piece.center.cast<double>()).normalized()) : Vec2d(std::cos(normal), std::sin(normal));
+            const bool  turn   = std::abs(across.dot(v)) > 0.25 * v.norm();
+            if (runs.empty() || runs.back().turn != turn)
+                runs.push_back({ i - 1, i, 0., turn });
+            runs.back().last    = i;
+            runs.back().length += v.norm();
+        }
+        // In a tip the lines end in a tiny zig-zag: print the last stroke by a thicker connection.
+        double dropped_first = 0., dropped_last = 0.;
+        auto   tiny_end      = [&runs, spacing_scaled](const Run &end, const Run &next) {
+            return runs.size() > 3 && ! end.turn && end.length < spacing_scaled && next.turn && end.length < next.length;
+        };
+        if (tiny_end(runs.back(), runs[runs.size() - 2 + (runs.size() < 2)])) {
+            dropped_last = runs.back().length;
+            runs.pop_back();
+        }
+        if (tiny_end(runs.front(), runs[runs.size() > 1])) {
+            dropped_first = runs.front().length;
+            runs.erase(runs.begin());
+        }
+        for (size_t i = 0; i < runs.size(); ++ i) {
+            const Run &run  = runs[i];
+            double     flow = 1.;
+            // Long ones are lines along the border.
+            if (run.turn && run.length < 4. * spacing_scaled)
+                flow = std::min(max_flow, turn_flow + ((i == 0 ? dropped_first : 0.) + (i + 1 == runs.size() ? dropped_last : 0.)) / run.length);
+            parts.push_back({ { Polyline(Points(polyline.points.begin() + run.first, polyline.points.begin() + run.last + 1)) }, flow * spacing });
+        }
+    }
+}
+
+// Cuts a line in two, distance from its start.
+std::pair<Polyline, Polyline> cut_line(const Polyline &line, const double distance)
+{
+    Polyline first = line, second = line;
+    first.clip_end(line.length() - distance);
+    second.reverse();
+    second.clip_end(distance);
+    second.reverse();
+    // The same point, not two rounded ones.
+    second.points.front() = first.points.back();
+    return { std::move(first), std::move(second) };
+}
+
+// Lets the ends of an outline reach into the lines they meet: ending at their side leaves a pinhole, most of all outside of a corner.
+void extend_to_lines(Polyline &line, const Polylines &others, const double spacing)
+{
+    if (line.first_point() == line.last_point())
+        return;
+    for (int end = 0; end < 2; ++ end) {
+        line.reverse();
+        const Vec2d last = line.points.back().cast<double>();
+        const Vec2d v    = last - line.points[line.size() - 2].cast<double>();
+        // The ends at the perimeters stay where they are.
+        const bool  meets = std::any_of(others.begin(), others.end(), [&](const Polyline &other) {
+            const Lines lines = other.lines();
+            return std::any_of(lines.begin(), lines.end(), [&](const Line &l) { return l.distance_to(line.points.back()) < 0.6 * spacing; });
+        });
+        if (meets && v.norm() > 0.)
+            line.points.back() = (last + v.normalized() * 0.35 * spacing).cast<coord_t>();
+    }
+}
+
+// Cuts an outline to print its ends and its corners thicker: the nozzle drags the line inwards at a sharp corner and leaves a hole
+// outside of it.
+std::vector<FilledPart> thick_outline_corners(const Polyline &line, const coordf_t spacing)
+{
+    static constexpr const double thick_flow    = 1.6;
+    static constexpr const double max_cos       = 0.7; // Turning by more than 45 degrees.
+    const double                  end_length    = scale_(3. * spacing);
+    const double                  corner_length = scale_(2. * spacing);
+    const double                  length        = line.length();
+    // Distances from the start of the line.
+    std::vector<std::pair<double, double>> thick;
+    auto add = [&thick, length](double from, double to) {
+        from = std::max(from, 0.);
+        to   = std::min(to, length);
+        if (! thick.empty() && from <= thick.back().second + SCALED_EPSILON)
+            thick.back().second = std::max(thick.back().second, to);
+        else
+            thick.emplace_back(from, to);
+    };
+    const bool closed = line.first_point() == line.last_point();
+    if (! closed)
+        add(0., end_length);
+    double distance = 0.;
+    for (size_t i = 1; i + 1 < line.size(); ++ i) {
+        const Vec2d before = (line.points[i] - line.points[i - 1]).cast<double>();
+        const Vec2d after  = (line.points[i + 1] - line.points[i]).cast<double>();
+        distance += before.norm();
+        if (before.dot(after) < max_cos * before.norm() * after.norm())
+            add(distance - corner_length, distance + corner_length);
+    }
+    if (! closed)
+        add(length - end_length, length);
+
+    std::vector<FilledPart> out;
+    Polyline rest     = line;
+    double   position = 0.;
+    auto     print_to = [&](const double to, const double flow) {
+        if (to - position < SCALED_EPSILON)
+            return;
+        if (length - to < SCALED_EPSILON) {
+            out.push_back({ { std::move(rest) }, flow * spacing });
+        } else {
+            auto [part, remaining] = cut_line(rest, to - position);
+            out.push_back({ { std::move(part) }, flow * spacing });
+            rest = std::move(remaining);
+        }
+        position = to;
+    };
+    for (const auto &[from, to] : thick) {
+        print_to(from, 1.);
+        print_to(to, thick_flow);
+    }
+    print_to(length, 1.);
+    return out;
+}
+
+// Plastic per area around each point of a surface, 1 = a full layer. Outside of the surface counts as full: the perimeters are there.
+class PlasticMap
+{
+public:
+    explicit PlasticMap(const ExPolygon &surface) :
+        m_cell(scale_(0.2))
+    {
+        BoundingBox bbox = get_extents(surface);
+        // The average reaches this far.
+        bbox.offset(scale_(2.));
+        m_origin  = bbox.min.cast<double>();
+        m_columns = size_t(double(bbox.size().x()) / m_cell) + 1;
+        m_rows    = size_t(double(bbox.size().y()) / m_cell) + 1;
+        m_outside.assign(m_columns * m_rows, 1.f);
+        // Between every second pair of borders crossed by a row of cells is the inside.
+        std::vector<std::vector<double>> crossings(m_rows);
+        for (const Line &line : to_lines(surface)) {
+            Vec2d a = (line.a.cast<double>() - m_origin) / m_cell, b = (line.b.cast<double>() - m_origin) / m_cell;
+            if (a.y() > b.y())
+                std::swap(a, b);
+            for (size_t row = size_t(std::max(0., std::ceil(a.y() - 0.5))); row < m_rows && double(row) + 0.5 < b.y(); ++ row)
+                crossings[row].emplace_back(a.x() + (b.x() - a.x()) * (double(row) + 0.5 - a.y()) / (b.y() - a.y()));
+        }
+        for (size_t row = 0; row < m_rows; ++ row) {
+            std::vector<double> &xs = crossings[row];
+            std::sort(xs.begin(), xs.end());
+            for (size_t i = 1; i < xs.size(); i += 2)
+                for (size_t column = size_t(std::max(0., std::ceil(xs[i - 1] - 0.5))); column < m_columns && double(column) + 0.5 < xs[i]; ++ column)
+                    m_outside[row * m_columns + column] = 0.f;
+        }
+        this->clear();
+    }
+
+    void  clear() { m_plastic = m_outside; }
+    // area: printed around this point, scaled.
+    void  add(const Vec2d &point, const double area) { m_plastic[this->index(point)] += float(area / (m_cell * m_cell)); }
+    float at(const Vec2d &point) const { return m_plastic[this->index(point)]; }
+    // Weighted average around each cell, about 1.5 mm wide: plastic flows a bit to the side.
+    void  spread()
+    {
+        static constexpr const int   reach = 7;
+        static constexpr const float sigma = 2.5f;
+        std::array<float, 2 * reach + 1> weights;
+        for (int i = - reach; i <= reach; ++ i)
+            weights[i + reach] = std::exp(-0.5f * float(i * i) / (sigma * sigma));
+        const float sum = std::accumulate(weights.begin(), weights.end(), 0.f);
+        const auto  along = [&](const size_t lines, const size_t length, const size_t next_line, const size_t next) {
+            std::vector<float> line(length);
+            for (size_t l = 0; l < lines; ++ l) {
+                float *first = m_plastic.data() + l * next_line;
+                for (size_t i = 0; i < length; ++ i)
+                    line[i] = first[i * next];
+                for (size_t i = 0; i < length; ++ i) {
+                    float value = 0.f;
+                    for (int k = - reach; k <= reach; ++ k)
+                        // Full beyond the edge of the map.
+                        value += weights[k + reach] * (int64_t(i) + k < 0 || i + k >= length ? 1.f : line[i + k]);
+                    first[i * next] = value / sum;
+                }
+            }
+        };
+        along(m_rows, m_columns, m_columns, 1);
+        along(m_columns, m_rows, 1, m_columns);
+    }
+
+private:
+    size_t index(const Vec2d &point) const
+    {
+        const Vec2d p = (point - m_origin) / m_cell;
+        return std::min(m_rows - 1, size_t(std::max(0., p.y()))) * m_columns + std::min(m_columns - 1, size_t(std::max(0., p.x())));
+    }
+
+    double             m_cell;
+    Vec2d              m_origin;
+    size_t             m_columns, m_rows;
+    std::vector<float> m_outside, m_plastic;
+};
+
+// Prints the lines thinner where too much plastic would pile up: many short lines and outlines meet at the tips of the tiles. Only where
+// other lines cover what a thinner line leaves free, so this never opens a gap. The lines are cut there, each piece starts where the last
+// one ends. spacings: of the polylines. max_plastic: 1 = a full layer. Never narrower than layer_height, the thicker turns and corners not narrower than line_spacing: real
+// lines leave holes there.
+void limit_plastic(Polylines &polylines, std::vector<coordf_t> &spacings, const ExPolygon &surface, const coordf_t line_spacing, const coordf_t layer_height, const double max_plastic)
+{
+    static constexpr const int    max_steps     = 6;
+    static constexpr const double flow_step     = 0.1;
+    // Printed lines are narrower than calculated where they turn or end.
+    static constexpr const double real_width    = 0.88;
+    const double                  piece_length  = scale_(0.5);
+    const double                  sample_length = scale_(0.1);
+
+    struct Sample { Vec2d point; Vec2d across; double length; };
+    struct Piece  { size_t polyline; size_t first, last; int steps { 0 }; };
+    std::vector<Sample> samples;
+    std::vector<Piece>  pieces;
+    for (size_t i = 0; i < polylines.size(); ++ i) {
+        const double length   = polylines[i].length();
+        const size_t n        = std::max<size_t>(1, size_t(std::lround(length / piece_length)));
+        const size_t first    = pieces.size();
+        for (size_t j = 0; j < n; ++ j)
+            pieces.push_back({ i, samples.size(), samples.size() });
+        double position = 0.;
+        for (const Line &line : polylines[i].lines()) {
+            const Vec2d a = line.a.cast<double>(), v = line.b.cast<double>() - a;
+            const double l = v.norm();
+            if (l == 0.)
+                continue;
+            const size_t m = size_t(l / sample_length) + 1;
+            for (size_t j = 0; j < m; ++ j) {
+                Piece &piece = pieces[first + std::min(n - 1, size_t((position + l * (double(j) + 0.5) / double(m)) / length * double(n)))];
+                if (piece.last == piece.first)
+                    piece.first = samples.size();
+                samples.push_back({ a + v * ((double(j) + 0.5) / double(m)), Vec2d(- v.y(), v.x()) / l, l / double(m) });
+                piece.last = samples.size();
+            }
+            position += l;
+        }
+    }
+    const auto spacing_of = [&](const Piece &piece, const int steps) {
+        const coordf_t spacing = spacings[piece.polyline];
+        const coordf_t least   = spacing > 1.15 * line_spacing ? line_spacing : layer_height;
+        return steps == 0 ? spacing : std::min(spacing, std::max(least, (1. - flow_step * steps) * spacing));
+    };
+    // Half of the printed width.
+    const auto radius_of = [&](const Piece &piece, const int steps) {
+        return 0.5 * real_width * scale_(spacing_of(piece, steps) + layer_height * (1. - 0.25 * M_PI));
+    };
+
+    // The pieces by the cells of a grid, no line reaches further than one cell.
+    double cell = scale_(0.1);
+    for (const Piece &piece : pieces)
+        cell = std::max(cell, radius_of(piece, 0));
+    const BoundingBox bbox    = get_extents(polylines);
+    const Vec2d       origin  = bbox.min.cast<double>() - Vec2d(cell, cell);
+    const size_t      columns = size_t(double(bbox.size().x()) / cell) + 3, rows = size_t(double(bbox.size().y()) / cell) + 3;
+    const auto        cell_of = [&](const Vec2d &point) {
+        const Vec2d p = (point - origin) / cell;
+        return std::pair<size_t, size_t>(std::clamp(p.x(), 0., double(columns - 1)), std::clamp(p.y(), 0., double(rows - 1)));
+    };
+    std::vector<std::vector<uint32_t>> cells(columns * rows);
+    for (size_t i = 0; i < pieces.size(); ++ i)
+        for (size_t j = pieces[i].first; j < pieces[i].last; ++ j) {
+            const auto [column, row] = cell_of(samples[j].point);
+            if (std::vector<uint32_t> &list = cells[row * columns + column]; list.empty() || list.back() != i)
+                list.emplace_back(uint32_t(i));
+        }
+    const auto covered = [&](const Vec2d &point, const size_t except) {
+        const auto [column, row] = cell_of(point);
+        for (size_t y = std::max<size_t>(row, 1) - 1; y <= std::min(row + 1, rows - 1); ++ y)
+            for (size_t x = std::max<size_t>(column, 1) - 1; x <= std::min(column + 1, columns - 1); ++ x)
+                for (const size_t i : cells[y * columns + x])
+                    if (i != except) {
+                        const double radius = radius_of(pieces[i], pieces[i].steps);
+                        for (size_t j = pieces[i].first; j < pieces[i].last; ++ j)
+                            if ((samples[j].point - point).squaredNorm() < radius * radius)
+                                return true;
+                    }
+        return false;
+    };
+    const auto can_be_thinner = [&](const size_t i) {
+        const Piece &piece = pieces[i];
+        const double now = radius_of(piece, piece.steps), then = radius_of(piece, piece.steps + 1);
+        if (now - then < SCALED_EPSILON)
+            return false;
+        for (size_t j = piece.first; j < piece.last; ++ j)
+            for (const double radius : { now, 0.5 * (now + then), then })
+                for (const double side : { -1., 1. })
+                    if (! covered(samples[j].point + side * radius * samples[j].across, i))
+                        return false;
+        return true;
+    };
+
+    PlasticMap map(surface);
+    // One step at a time: a thinner line leaves less for its neighbors too.
+    for (int round = 0; round < max_steps; ++ round) {
+        map.clear();
+        for (const Piece &piece : pieces)
+            for (size_t j = piece.first; j < piece.last; ++ j)
+                map.add(samples[j].point, samples[j].length * scale_(spacing_of(piece, piece.steps)));
+        map.spread();
+        bool changed = false;
+        for (size_t i = 0; i < pieces.size(); ++ i) {
+            Piece &piece = pieces[i];
+            if (piece.first == piece.last || map.at(samples[(piece.first + piece.last) / 2].point) <= max_plastic || ! can_be_thinner(i))
+                continue;
+            ++ piece.steps;
+            changed = true;
+        }
+        if (! changed)
+            break;
+    }
+
+    Polylines             polylines_out;
+    std::vector<coordf_t> spacings_out;
+    for (size_t begin = 0, end = 0; begin < pieces.size(); begin = end) {
+        const size_t i = pieces[begin].polyline;
+        while (end < pieces.size() && pieces[end].polyline == i)
+            ++ end;
+        const double piece_size = polylines[i].length() / double(end - begin);
+        Polyline     rest       = std::move(polylines[i]);
+        for (size_t j = begin, first = begin; j < end; ++ j)
+            if (j + 1 == end || pieces[j + 1].steps != pieces[j].steps) {
+                spacings_out.emplace_back(spacing_of(pieces[j], pieces[j].steps));
+                if (j + 1 == end)
+                    polylines_out.emplace_back(std::move(rest));
+                else {
+                    auto [piece, remaining] = cut_line(rest, double(j + 1 - first) * piece_size);
+                    polylines_out.emplace_back(std::move(piece));
+                    rest  = std::move(remaining);
+                    first = j + 1;
+                }
+            }
+    }
+    polylines = std::move(polylines_out);
+    spacings  = std::move(spacings_out);
 }
 
 } // namespace
@@ -593,6 +952,20 @@ std::vector<FillTiled::Tile> FillTiled::make_tiles(InfillPattern pattern, double
 
 Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &params)
 {
+    if (this->perimeter_margin > 0.) {
+        const double margin = this->perimeter_margin;
+        this->perimeter_margin = 0.;
+        std::vector<coordf_t> spacings;
+        Polylines             polylines;
+        for (ExPolygon &expolygon : offset_ex(surface->expolygon, float(scale_(margin)))) {
+            const Surface grown(*surface, std::move(expolygon));
+            append(polylines, this->fill_surface(&grown, params));
+            append(spacings, m_polyline_spacings);
+        }
+        m_polyline_spacings    = std::move(spacings);
+        this->perimeter_margin = margin;
+        return polylines;
+    }
     m_polyline_spacings.clear();
     const coordf_t line_spacing        = this->spacing;
     const double   line_spacing_scaled = scale_(line_spacing);
@@ -640,10 +1013,6 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
     // The spacing is fitted here.
     params_tile.dont_adjust = true;
 
-    struct FilledPart {
-        Polylines polylines;
-        coordf_t  spacing;
-    };
     struct FilledTile {
         std::vector<FilledPart> parts;
         // Borders with other tiles, where the outline is printed.
@@ -674,8 +1043,10 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
                 tile.borders = clip_borders(to_lines(tile_expolygon), ClipperUtils::clip_clipper_polygons_with_subject_bbox(outline_area, tile_bbox), true);
                 if (! piece.arcs)
                     angle += float(turn_to_outline(tile.borders, double(direction.first) + angle, line_spacing_scaled));
-                parts = inside_outline(tile_expolygon, tile.borders, piece, double(direction.first) + angle, line_spacing_scaled, outline_width);
-            } else
+                parts = inside_outline(tile_expolygon, tile.borders, piece, double(direction.first) + angle, line_spacing_scaled, outline_width, scale_(this->outline_margin));
+            } else if (this->outline_margin > 0.)
+                parts = intersection_ex(offset_ex(tile_expolygon, float(scale_(0.5 * this->outline_margin))), surface->expolygon);
+            else
                 parts.emplace_back(tile_expolygon);
             for (const ExPolygon &expolygon : parts) {
                 Surface        tile_surface(*surface, expolygon);
@@ -726,7 +1097,9 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
                     this->spacing = best_spacing;
                     polylines     = std::move(best);
                 }
-                if (! polylines.empty())
+                if (this->thick_corners)
+                    append_with_thick_turns(tile.parts, polylines, piece, normal, this->spacing);
+                else if (! polylines.empty())
                     tile.parts.push_back({ std::move(polylines), this->spacing });
             }
             if (! tile.parts.empty() || ! tile.borders.empty())
@@ -780,9 +1153,18 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
             } else if (start > 0)
                 line.reverse();
             last = line.last_point();
+            if (this->thick_corners)
+                extend_to_lines(line, printed, line_spacing_scaled);
             outline_printed.emplace_back(line, get_extents(line));
-            m_polyline_spacings.emplace_back(line_spacing);
-            polylines_out.emplace_back(std::move(line));
+            if (this->thick_corners)
+                for (FilledPart &part : thick_outline_corners(line, line_spacing)) {
+                    m_polyline_spacings.emplace_back(part.spacing);
+                    append(polylines_out, std::move(part.polylines));
+                }
+            else {
+                m_polyline_spacings.emplace_back(line_spacing);
+                polylines_out.emplace_back(std::move(line));
+            }
         }
     };
     for (size_t n_left = filled.size(); n_left > 0; -- n_left) {
@@ -804,6 +1186,10 @@ Polylines FillTiled::fill_surface(const Surface *surface, const FillParams &para
         if (best + 1 != n_left)
             std::swap(tile, filled[n_left - 1]);
     }
+    if (this->thick_corners)
+        limit_plastic(polylines_out, m_polyline_spacings, surface->expolygon, line_spacing, params.layer_height,
+            // The shallow angles of these leave more holes: only the worst spots.
+            m_pattern == ipVoronoi || m_pattern == ipSunburst ? 1.55 : 1.35);
     return polylines_out;
 }
 

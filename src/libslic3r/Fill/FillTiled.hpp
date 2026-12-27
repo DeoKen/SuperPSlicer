@@ -40,6 +40,14 @@ public:
 
     // Tile size in mm, see solid_infill_tile_size.
     double tile_size { 12. };
+    // How far the lines reach into the outline in mm, in addition to closing the gaps at their ends, see infill_overlap.
+    // Without an outline the lines of two neighbor tiles overlap by it, each of them half.
+    double outline_margin { 0. };
+    // How far the surface is grown over the perimeters in mm, in addition to the overlap it already has.
+    double perimeter_margin { 0. };
+    // Print more plastic where the lines turn around and where the outlines meet. For the first layer: small holes are left there, the
+    // next layer covers what is too much. Where too much would pile up, the lines are printed thinner.
+    bool   thick_corners { false };
     // Print a line along the borders between the tiles, see solid_infill_tile_outline.
     bool   outline { false };
 

@@ -65,7 +65,8 @@ public:
     std::string process_layer(std::string &&gcode);
 
     // The tag the G-code generator writes (OrcaSlicer's format, BR and OV as OrcaSlicer's: a bridge, an overhang perimeter).
-    static std::string tag(unsigned int extruder_id, double mm3_per_mm, unsigned int acceleration, bool bridge, bool role_change, bool overhang);
+    // scale: the value of the model is multiplied by it.
+    static std::string tag(unsigned int extruder_id, double mm3_per_mm, unsigned int acceleration, bool bridge, bool role_change, bool overhang, double scale = 1.);
     // SET_PRESSURE_ADVANCE ADVANCE=<value>, the value with up to 4 decimals.
     static std::string set_pressure_advance(double value);
 

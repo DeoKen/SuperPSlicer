@@ -4075,11 +4075,23 @@ std::string GCodeGenerator::extrude_infill_ranges(
             // Many short lines end at the corners of the tiles: a wipe back over them pulls them off the bed.
             const InfillPattern pattern = infill_range.region->config().bottom_fill_pattern;
             const bool          no_wipe = this->on_first_layer() && (is_tiled_infill(pattern) || pattern == ipFermatSpiral);
+            if (no_wipe) {
+                m_adaptive_pa_scale = 0.5;
+                double length = 0., volume = 0.;
+                for (const GCode::SmoothPath &path : infill_range.items)
+                    for (const GCode::SmoothPathElement &el : path) {
+                        const double l = Geometry::ArcWelder::path_length<double>(el.path);
+                        length += l;
+                        volume += l * el.path_attributes.mm3_per_mm;
+                    }
+                m_adaptive_pa_mm3_per_mm_fixed = length > 0. ? volume / length : 0.;
+            }
             for (const GCode::SmoothPath &path : infill_range.items) {
                 gcode += this->extrude_smooth_path(path, false, comment, -1.0);
                 if (no_wipe)
                     m_wipe.reset_path();
             }
+            m_adaptive_pa_scale = 1.;
         }
     }
     return gcode;
@@ -4568,11 +4580,13 @@ std::string GCodeGenerator::_extrude(
         const GCodeExtrusionRole role        = extrusion_role_to_gcode_extrusion_role(path_attr.role);
         const bool               role_change = role != m_adaptive_pa_last_role;
         if (m_adaptive_pa_tag_pending || role_change) {
-            const double mm3_per_mm = m_adaptive_pa_mm3_per_mm > 0. ? m_adaptive_pa_mm3_per_mm : path_attr.mm3_per_mm;
+            double mm3_per_mm = m_adaptive_pa_mm3_per_mm > 0. ? m_adaptive_pa_mm3_per_mm : path_attr.mm3_per_mm;
+            if (m_adaptive_pa_scale != 1.)
+                mm3_per_mm = m_adaptive_pa_mm3_per_mm_fixed;
             // Not for an extrusion without flow.
             if (mm3_per_mm > 0.)
                 gcode += AdaptivePAProcessor::tag(m_writer.extruder()->id(), mm3_per_mm, (unsigned int)std::max(0., print_acceleration),
-                                                  path_attr.role.is_bridge(), role_change, path_attr.role.is_bridge() && path_attr.role.is_perimeter());
+                                                  path_attr.role.is_bridge(), role_change, path_attr.role.is_bridge() && path_attr.role.is_perimeter(), m_adaptive_pa_scale);
             m_adaptive_pa_last_role = role;
         }
         m_adaptive_pa_tag_pending = false;

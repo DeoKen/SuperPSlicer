@@ -498,6 +498,10 @@ private:
     double                              m_adaptive_pa_mm3_per_mm { 0. };
     // A PA_CHANGE tag is due before the first extrusion of the entity.
     bool                                m_adaptive_pa_tag_pending { false };
+    // Decorative infill of the first layer: the lines turn around at every tile, the pressure advance of long lines leaves holes there.
+    // Factor for the pressure advance and the average cross section of the lines, used for all of them: no change at every thicker turn.
+    double                              m_adaptive_pa_scale { 1. };
+    double                              m_adaptive_pa_mm3_per_mm_fixed { 0. };
     GCodeExtrusionRole                  m_adaptive_pa_last_role { GCodeExtrusionRole::None };
     // Auxiliary fan (auxiliary_fan_gcode) off, empty if the printer has no auxiliary fan.
     std::string                         m_aux_fan_off_gcode;

@@ -224,11 +224,11 @@ static std::string format_number(double value, int decimals)
     return s;
 }
 
-std::string AdaptivePAProcessor::tag(unsigned int extruder_id, double mm3_per_mm, unsigned int acceleration, bool bridge, bool role_change, bool overhang)
+std::string AdaptivePAProcessor::tag(unsigned int extruder_id, double mm3_per_mm, unsigned int acceleration, bool bridge, bool role_change, bool overhang, double scale)
 {
     return std::string(PA_CHANGE_TAG) + "T" + std::to_string(extruder_id) + " MM3MM:" + format_number(mm3_per_mm, 6) +
            " ACCEL:" + std::to_string(acceleration) + " BR:" + (bridge ? "1" : "0") + " RC:" + (role_change ? "1" : "0") +
-           " OV:" + (overhang ? "1" : "0") + "\n";
+           " OV:" + (overhang ? "1" : "0") + (scale == 1. ? std::string() : " SC:" + format_number(scale, 4)) + "\n";
 }
 
 std::string AdaptivePAProcessor::set_pressure_advance(double value)
@@ -243,6 +243,7 @@ struct PAChangeTag {
     bool         bridge       { false };
     bool         role_change  { false };
     bool         overhang     { false };
+    double       scale        { 1. };
 };
 
 static bool parse_tag(std::string_view line, PAChangeTag &out)
@@ -259,7 +260,9 @@ static bool parse_tag(std::string_view line, PAChangeTag &out)
     double t, mm3, accel, br, rc, ov;
     if (! field("T", t) || ! field("MM3MM:", mm3) || ! field("ACCEL:", accel) || ! field("BR:", br) || ! field("RC:", rc) || ! field("OV:", ov))
         return false;
-    out = { unsigned(t), mm3, accel, br != 0, rc != 0, ov != 0 };
+    double scale = 1.;
+    field("SC:", scale);
+    out = { unsigned(t), mm3, accel, br != 0, rc != 0, ov != 0, scale };
     return true;
 }
 
@@ -367,7 +370,7 @@ std::string AdaptivePAProcessor::process_layer(std::string &&gcode)
             speed = tag.overhang ? ((m_current_feedrate == 0. || next_feedrate == 0.) ? std::max(m_current_feedrate, next_feedrate)
                                                                                       : std::min(m_current_feedrate, next_feedrate))
                                  : std::max(max_feedrate, m_current_feedrate);
-            pa = extruder->model(tag.mm3_per_mm * speed, tag.acceleration);
+            pa = tag.scale * extruder->model(tag.mm3_per_mm * speed, tag.acceleration);
         }
         // No value, or 0: never 0 in the middle of a print (Klipper flushes its move queue when the smoothing switches between 0
         // and a value), the fallback instead.

@@ -78,6 +78,7 @@ struct SurfaceFillParams
     double          tile_size = 0.;
     // A line along the borders between the tiles, false for the other patterns.
     bool            tile_outline = false;
+    double          tile_outline_margin = 0.;
     // Is bridging used for this fill? Bridging parameters may be used even if this->flow.bridge() is not set.
     bool 			bridge;
     // Non-negative for a bridge.
@@ -124,6 +125,7 @@ struct SurfaceFillParams
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, fixed_angle);
 		RETURN_COMPARE_NON_EQUAL(tile_size);
 		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, tile_outline);
+		RETURN_COMPARE_NON_EQUAL(tile_outline_margin);
 		RETURN_COMPARE_NON_EQUAL(density);
 //		RETURN_COMPARE_NON_EQUAL_TYPED(unsigned, dont_adjust);
 		RETURN_COMPARE_NON_EQUAL(anchor_length);
@@ -145,6 +147,7 @@ struct SurfaceFillParams
 				this->fixed_angle		== rhs.fixed_angle		&&
 				this->tile_size			== rhs.tile_size		&&
 				this->tile_outline		== rhs.tile_outline		&&
+				this->tile_outline_margin == rhs.tile_outline_margin &&
 				this->bridge   			== rhs.bridge   		&&
 //				this->bridge_angle 		== rhs.bridge_angle		&&
 				this->density   		== rhs.density   		&&
@@ -273,6 +276,19 @@ static void clip_gradual_infill(const SurfaceFill &fill, Polylines &polylines)
     polylines.erase(std::remove_if(polylines.begin(), polylines.end(), [min_length](const Polyline &pl) { return pl.length() < min_length; }), polylines.end());
 }
 
+// Overlap on the first layer of the patterns with many tips and lines slanted to the borders: best in test prints, share of the line spacing.
+static constexpr const double slanted_first_layer_overlap = 0.45;
+
+// How far the lines of the tiles overlap the outline of the tiles, or without it the lines of the next tile: as the perimeters.
+static double tile_outline_margin(const PrintRegionConfig &config, const InfillPattern pattern, const bool outline, const bool first_layer_bottom, const double spacing)
+{
+    if (! outline && ! (first_layer_bottom && is_tiled_infill(pattern)))
+        return 0.;
+    const double overlap = std::max(0., config.get_abs_value("infill_overlap", spacing));
+    return outline && first_layer_bottom && (pattern == ipPenrose || pattern == ipVoronoi || pattern == ipSunburst) ?
+        std::max(overlap, slanted_first_layer_overlap * spacing) : overlap;
+}
+
 std::vector<SurfaceFill> group_fills(const Layer &layer)
 {
 	std::vector<SurfaceFill> surface_fills;
@@ -341,6 +357,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 				// Calculate flow spacing for infill pattern generation.
 		        if (surface.is_solid() || is_bridge) {
 		            params.spacing = params.flow.spacing();
+		            params.tile_outline_margin = tile_outline_margin(region_config, params.pattern, params.tile_outline, layer.id() == 0 && surface.is_bottom(), params.spacing);
 		            // Don't limit anchor length for solid or bridging infill.
 		            params.anchor_length = 1000.f;
 					params.anchor_length_max = 1000.f;
@@ -469,6 +486,7 @@ std::vector<SurfaceFill> group_fills(const Layer &layer)
 		        params.fixed_angle  = ! layerm.region().config().rotate_solid_infill_direction;
 		        params.tile_size    = 0.;
 		        params.tile_outline = false;
+		        params.tile_outline_margin = 0.;
 		        // calculate the actual flow we'll be using for this infill
 				params.flow = layerm.flow(frSolidInfill);
 		        params.spacing = params.flow.spacing();	        
@@ -661,6 +679,14 @@ void Layer::make_fills(FillAdaptive::Octree* adaptive_fill_octree, FillAdaptive:
             auto *fill_tiled    = dynamic_cast<FillTiled*>(f.get());
             fill_tiled->tile_size = surface_fill.params.tile_size;
             fill_tiled->outline   = surface_fill.params.tile_outline;
+            fill_tiled->outline_margin = surface_fill.params.tile_outline_margin;
+            fill_tiled->thick_corners  = this->id() == 0 && surface_fill.surface.is_bottom();
+            // Voronoi Shards and Sunburst left rows of holes along the perimeters too.
+            if (fill_tiled->thick_corners && fill_tiled->outline && (surface_fill.params.pattern == ipVoronoi || surface_fill.params.pattern == ipSunburst)) {
+                const double spacing = surface_fill.params.spacing;
+                const double overlap = m_regions[surface_fill.region_id]->region().config().get_abs_value("infill_overlap", spacing);
+                fill_tiled->perimeter_margin = std::max(0., slanted_first_layer_overlap * spacing - std::max(0., overlap));
+            }
         }
 
         // calculate flow spacing for infill pattern generation

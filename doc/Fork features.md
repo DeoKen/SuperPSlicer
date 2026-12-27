@@ -2395,6 +2395,8 @@ frame: `fff_print_tests "[.APAPreview]"` with `APA_PREVIEW_OUT=<file.gcode>`; fr
   - Flow = the cross section (mm³/mm, averaged over the length of the entity as Orca) x the fastest speed of the entity up to
     the next travel, read from the G-code after the cooling slowdown (a slowed down layer gets the value of its lower flow).
     An overhang perimeter: the lower of the current and the next speed (Orca).
+  - Solid infill in tiles and Fermat Spiral as bottom pattern (sections 48, 49): half of the value for the infill of the first layer, one value for all
+    of it. The lines turn around at every tile, the full value left holes there (test prints, 2026-12-26). The next feature gets its own value again.
   - Acceleration = the one the print settings write for it (first layer, per feature...); default acceleration 0 (no
     acceleration commands): the Klipper max accel of the filament's speed mode (section 22), as the calibration. It is only
     used to pick the value: no acceleration command is written.
@@ -2417,7 +2419,7 @@ frame: `fff_print_tests "[.APAPreview]"` with `APA_PREVIEW_OUT=<file.gcode>`; fr
 Defaults off: G-code as stock. `pressure_advance` was an ignored obsolete key of PrusaSlicer (old Slic3r); it is read again.
 
 **How it works.** `GCodeGenerator::_extrude()` writes Orca's tag `; PA_CHANGE:T<extruder> MM3MM:<cross section> ACCEL:<acceleration>
-BR:<bridge> RC:<role change> OV:<overhang perimeter>` right before the speed of the first extrusion of each entity
+BR:<bridge> RC:<role change> OV:<overhang perimeter>`, with a factor for the value also ` SC:<factor>`, right before the speed of the first extrusion of each entity
 (`extrude_smooth_path()` sets the average cross section) and at a role change. `GCode/AdaptivePA.cpp` (`AdaptivePAProcessor`, a
 filter of the layer pipeline after the cooling buffer and the fan mover, as Orca) looks ahead for the speed (Orca's rules:
 `G1 F` lines and the F of the travel when the cooling buffer dropped the extrusion's own; up to the first travel after an
@@ -2507,8 +2509,24 @@ ones. The pattern doesn't turn from layer to layer (as Aligned Rectilinear). Sto
 
 `solid_infill_tile_outline` ("Outline tiles" next to the tile size, default off): prints one line along the borders between the tiles,
 a thin frame around every tile. It closes the small gaps between the tiles: without it, every line that turns around at a border
-leaves a pinhole, and lines slanted to the border leave thin wedges (mostly Voronoi Shards, Penrose and Sunburst). The
-"Infill/perimeters overlap" only applies at the perimeters, not between the tiles.
+leaves a pinhole, and lines slanted to the border leave thin wedges (mostly Voronoi Shards, Penrose and Sunburst). The lines of the tiles
+reach into this outline by "Infill/perimeters overlap" (`infill_overlap`), as into the perimeters. Penrose, Voronoi Shards and Sunburst use 45 % at least on the first layer, the last two at the perimeters too.
+
+First layer, as bottom pattern (test prints, 2026-12-26: `.2 .4voron`, 0.24 mm layer, PLA). Printed lines are narrower where they turn around or end,
+which left rows of holes. A bit too much plastic there is wanted, the next solid layer covers it. No setting of its own:
+- The short pieces between two lines are 30 % thicker. A last stroke shorter than a line spacing is left out, its plastic goes into the piece before it
+  (60 % more at most).
+- The outline is 60 % thicker around its corners over 45 degrees (2 line spacings to each side) and at its ends (3 line spacings).
+- Without the outline, the lines of two neighbor tiles overlap by `infill_overlap`, half of it each.
+- An outline ending at another one reaches 0.35 of a line spacing into it (`extend_to_lines()`): only touching its side left a pinhole.
+- Where more than 1.35 times (Voronoi Shards and Sunburst: 1.55 times) the plastic of a full layer would land, the lines are printed thinner, in steps of 10 %, but only where other lines cover
+  what a thinner one leaves free (`limit_plastic()`), and turns and corners not thinner than a normal line. Many short lines and outlines meet at the
+  tips of the tiles: Penrose got up to 1.9 times as much there. Now the worst spots of all patterns get 1.4 to 1.6 times, without the outline 1.1 to 1.3 times.
+- With adaptive pressure advance (section 46), half of its value for these patterns and Fermat Spiral.
+None of this adds a stop. Test prints with the outline and 25 % overlap: all seven patterns came out well with these amounts. Voronoi Shards and Sunburst
+needed the 45 %, because their lines meet the borders at shallow angles, which leaves wedges. Tried before: 20 % / 40 % thicker and a limit of 1.2 for all
+lines at a spot. Rows of holes came back in Basket Weave and Voronoi Shards, one hole of 2 mm where the limit opened gaps, and pinholes where outlines
+end. Without the outline, Herringbone, Voronoi Shards and Penrose still had rows of small holes on the first layer in an earlier print.
 
 **How it works.** `Fill/FillTiled.*`: `make_tiles()` makes the tiles around the center of the object, the surface is cut with
 them and each part is filled by the code of Monotonic (Fish Scales:
@@ -2533,6 +2551,11 @@ border are turned parallel to it (Voronoi Shards), otherwise a gap several mm lo
 The last line of the outline ends as close as possible to the start of the lines of the tile: fewer retractions at the corners (first layer of a
 real lid with Penrose: 379 instead of 452, a tray with Fish Scales: 47 instead of 55).
 
+The overlap: `tile_outline_margin()` in `Fill.cpp`, `FillTiled::outline_margin`, at the perimeters `FillTiled::perimeter_margin`; the lines never cross the whole outline (0.8 of a spacing at most).
+The thicker pieces: `FillTiled::thick_corners`, `append_with_thick_turns()` and `thick_outline_corners()` cut a line into pieces of different flow, each
+starting where the last one ends, so it is still printed in one go. The limit: `limit_plastic()` adds up the plastic of all lines on a grid of 0.2 mm
+(`PlasticMap`, averaged over about 1.5 mm, the perimeters around the surface count as full) and lowers the flow of the lines in pieces of 0.5 mm, in steps of 10 %.
+
 No wipe on the first layer (`GCodeGenerator::extrude_infill_ranges()`), with these patterns and Fermat Spiral as bottom pattern: most tiles end in
 short lines at a corner, and "Wipe while retracting" went back over them and pulled them off the bed (344 of 666 lines on the lid). The filament is
 retracted in place instead. The other layers and patterns wipe as before.
@@ -2555,7 +2578,10 @@ diamonds have the right shape, and neighbors never the same direction; printed a
 Monotonic (small Penrose diamonds: 5 %) on a rectangle, a plate, a ring and a slanted strip, no single gap over 1.5 mm2 (a missing line); the
 outline lies on the borders of the tiles (except at most 1.5 % of it, in pieces under 2 mm, where strips at the edge are split), leaves less than
 half of the gap area and none in Basket Weave and Herringbone on the rectangle; same on every layer; directions in the G-code. `[TileCorners]`: the
-outline ends where the lines of the tile start; no wipe on the first layer, but on the others and with Monotonic. The outline and Penrose are not test-printed yet.
+outline ends where the lines of the tile start; no wipe on the first layer, but on the others and with Monotonic. `[DecorativeFirstLayer]`: more
+overlap leaves smaller gaps between lines printed 12 % too narrow and nothing outside of the surface; the thicker pieces add no stops and at most 4 % more
+plastic, and are on the first layer only; nowhere 1.65 times the plastic of a full layer or more; which layers the overlap setting changes, 45 % at least for Penrose. The half pressure advance: `[AdaptivePA]`.
+Private test repo: `[TortureSettings]`, "First layer of the decorative patterns".
 
 ---
 
@@ -2913,8 +2939,8 @@ Remove `M73` from the layer change G-code when turning it on, otherwise the prog
 time is the one of the Klipper planner (section 15), so its limits have to match `printer.cfg`. Heating in `PRINT_START`, pauses and a
 speed factor changed during the print are not known to it. Klipper reads ahead: the progress is a second or two early.
 
-**How to test.** No automatic test yet. Slice with the Klipper flavor and `remaining_times`: `M73 P0`, then rising values in steps of 0.1 without
-`R`, `M73 P100` at the end.
+**How to test.** `fff_print_tests "[KlipperProgress]"`: `M73 P0`, then rising values with at most one decimal and nothing after them, more than two per layer,
+`M73 P100` at the end; Marlin with whole percents and the remaining time; nothing without `remaining_times`. The first line: `[M73Start]`.
 
 ---
 

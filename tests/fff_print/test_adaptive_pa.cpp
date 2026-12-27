@@ -223,6 +223,15 @@ TEST_CASE("Adaptive PA: the processor", "[AdaptivePA]")
         const std::string out = p.process_layer("G1 F4800\n" + tag(0.1, 3000, true, true) + "G1 F2400\nG1 X10 Y0 E1\nG1 F4800\nG1 X20 Y0 E1\n");
         CHECK(pa_commands(out) == std::vector<std::string>{ "SET_PRESSURE_ADVANCE ADVANCE=0.04" });
     }
+    SECTION("a factor in the tag (decorative infill of the first layer), only for this tag") {
+        AdaptivePAProcessor p = processor(model_2x2);
+        const std::string half = AdaptivePAProcessor::tag(0, 0.1, 3000, false, true, false, 0.5);
+        CHECK(half.find(" SC:0.5\n") != std::string::npos);
+        CHECK(tag(0.1, 3000).find("SC:") == std::string::npos);
+        const std::string out = p.process_layer(half + "G1 F2400\nG1 X10 Y0 E1\nG1 X0 Y0 F12000\n" + tag(0.1, 3000) + "G1 F2400\nG1 X10 Y0 E1\n");
+        CHECK(pa_commands(out) == std::vector<std::string>{ "SET_PRESSURE_ADVANCE ADVANCE=0.02", "SET_PRESSURE_ADVANCE ADVANCE=0.04" });
+        CHECK(out.find("PA_CHANGE") == std::string::npos);
+    }
     SECTION("comments") {
         AdaptivePAProcessor p = processor(model_2x2, 0.025, true);
         const std::string out = p.process_layer(tag(0.1, 3000) + "G1 F2400\nG1 X10 Y0 E1\n");
@@ -293,6 +302,48 @@ TEST_CASE("Adaptive PA in sliced G-code", "[AdaptivePA]")
         CHECK(gcode.find(" ACCEL:1000 ") != std::string::npos);
         CHECK(gcode.find(" ACCEL:2000 ") != std::string::npos);
         CHECK(gcode.find(" ACCEL:4000 ") == std::string::npos);
+    }
+    SECTION("decorative patterns: half of it on the first layer, one value for the whole infill") {
+        // Pressure advance of the solid infill and of the walls, on the first and on the other layers.
+        struct Values { std::set<std::string> solid_first, solid_others, walls_first, walls_others; };
+        auto values = [&config](const std::string &pattern) {
+            DynamicPrintConfig c = config;
+            c.set_deserialize_strict({ { "bottom_fill_pattern", pattern }, { "top_fill_pattern", pattern }, { "solid_infill_tile_size", "6" },
+                                       { "solid_infill_tile_outline", "1" }, { "first_layer_speed", "10" }, { "first_layer_infill_speed", "10" } });
+            Values      out;
+            std::string pa, type;
+            int         layers = 0;
+            for (const std::string &line : lines_of(Test::slice({ TestMesh::cube_20x20x20 }, c)))
+                if (line.rfind(";LAYER_CHANGE", 0) == 0)
+                    ++ layers;
+                else if (line.rfind(";TYPE:", 0) == 0)
+                    type = line.substr(6);
+                else if (line.rfind("SET_PRESSURE_ADVANCE ADVANCE=", 0) == 0)
+                    pa = line.substr(29);
+                else if (line.rfind("G1 ", 0) == 0 && line.find(" E") != std::string::npos && line.find('X') != std::string::npos) {
+                    if (type.find("olid infill") != std::string::npos)
+                        (layers == 1 ? out.solid_first : out.solid_others).insert(pa);
+                    else if (type.find("erimeter") != std::string::npos)
+                        (layers == 1 ? out.walls_first : out.walls_others).insert(pa);
+                }
+            return out;
+        };
+        const Values monotonic = values("monotonic");
+        CHECK(monotonic.solid_first == std::set<std::string>{ "0.04" });
+        CHECK(monotonic.walls_first == std::set<std::string>{ "0.04" });
+        for (const std::string pattern : { "basketweave", "herringbone", "tumblingblocks", "sunburst", "voronoi", "fishscales", "penrose", "fermatspiral" }) {
+            INFO(pattern);
+            const Values decorative = values(pattern);
+            CHECK(decorative.solid_first == std::set<std::string>{ "0.02" });
+            CHECK(decorative.walls_first == monotonic.walls_first);
+            CHECK(decorative.walls_others == monotonic.walls_others);
+            CHECK(decorative.solid_others.count("0.02") == 0);
+            CHECK(! decorative.solid_others.empty());
+        }
+    }
+    SECTION("decorative patterns without adaptive pressure advance: the value of the filament") {
+        config.set_deserialize_strict({ { "adaptive_pressure_advance", "0" }, { "bottom_fill_pattern", "penrose" } });
+        CHECK(pa_commands(Test::slice({ TestMesh::cube_20x20x20 }, config)) == std::vector<std::string>{ "SET_PRESSURE_ADVANCE ADVANCE=0.025" });
     }
     SECTION("no measurements for the nozzle: the static value only") {
         set_model("; nozzle 0.6\n0.04,4,3000\n0.03,8,3000\n");

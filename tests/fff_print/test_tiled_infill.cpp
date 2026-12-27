@@ -105,7 +105,8 @@ Filled fill(InfillPattern pattern, const ExPolygon &expolygon, double tile_size,
 }
 
 // Lines of 0.2 mm layers, with or without the outline of the tiles.
-Filled fill_tiles(InfillPattern pattern, const ExPolygon &expolygon, double tile_size, bool outline, double layer_height = 0.2)
+// margin: overlap of the lines and the outline, in line spacings. thick_corners: as on the first layer.
+Filled fill_tiles(InfillPattern pattern, const ExPolygon &expolygon, double tile_size, bool outline, double layer_height = 0.2, double margin = 0., bool thick_corners = false)
 {
     FillTiled filler(pattern);
     filler.set_bounding_box(BoundingBox(Point::new_scale(-40., -40.), Point::new_scale(40., 40.)));
@@ -115,6 +116,8 @@ Filled fill_tiles(InfillPattern pattern, const ExPolygon &expolygon, double tile
     filler.link_max_length = coord_t(scale_(3. * line_spacing));
     filler.tile_size       = tile_size;
     filler.outline         = outline;
+    filler.outline_margin  = margin * line_spacing;
+    filler.thick_corners   = thick_corners;
     FillParams params;
     params.density      = 1.f;
     params.dont_adjust  = false;
@@ -465,6 +468,231 @@ TEST_CASE("Decorative infill: no wipe over the first layer", "[TiledInfill][Ferm
     }
     // The other patterns wipe as before.
     CHECK(wipes("monotonic").first > 0);
+}
+
+// The first layer of the decorative patterns, doc section 48.
+
+TEST_CASE("Decorative first layer: the overlap closes the gaps between narrow lines", "[TiledInfill][DecorativeFirstLayer]") {
+    // Printed lines are narrower where they end.
+    constexpr double narrow = 0.93;
+    const ExPolygon  shape  = rectangle(-22.5, -22.5, 45., 45.);
+    const ExPolygons inside = offset_ex(shape, - float(scale_(1.5 * line_spacing)));
+    const auto       gaps   = [&inside](const Filled &filled) {
+        Polygons covered;
+        for (size_t i = 0; i < filled.polylines.size(); ++ i)
+            append(covered, offset(filled.polylines[i], float(scale_(0.5 * narrow * (filled.spacings[i] + 0.2 * (1. - 0.25 * M_PI)))), ClipperLib::jtRound, scale_(0.005), ClipperLib::etOpenRound));
+        return mm2(area(diff(to_polygons(inside), union_(covered))));
+    };
+    for (const auto &[name, pattern] : patterns)
+        for (bool outline : { true, false }) {
+            const Filled none = fill_tiles(pattern, shape, 12., outline), quarter = fill_tiles(pattern, shape, 12., outline, 0.2, 0.25),
+                         half = fill_tiles(pattern, shape, 12., outline, 0.2, 0.45);
+            const double gaps_none = gaps(none), gaps_quarter = gaps(quarter), gaps_half = gaps(half);
+            INFO(name << (outline ? " with" : " without") << " outline: gaps " << gaps_none << " -> " << gaps_quarter << " -> " << gaps_half << " mm2, printed "
+                 << none.printed() << " -> " << quarter.printed() << " -> " << half.printed() << " mm2");
+            if (std::getenv("PS_TILED_REPORT"))
+                WARN("report");
+            CHECK(gaps_quarter < 0.75 * gaps_none);
+            CHECK(gaps_half <= 1.05 * gaps_quarter);
+            CHECK(quarter.printed() > none.printed());
+            CHECK(half.printed() < 1.1 * none.printed());
+            // Lines printed thinner where plastic would pile up don't open new gaps.
+            for (const double margin : { 0.25, 0.45 }) {
+                const double gaps_plain = margin == 0.25 ? gaps_quarter : gaps_half, gaps_thick = gaps(fill_tiles(pattern, shape, 12., outline, 0.2, margin, true));
+                INFO("first layer, overlap " << margin << ": gaps " << gaps_plain << " -> " << gaps_thick << " mm2");
+                if (std::getenv("PS_TILED_REPORT"))
+                    WARN("report");
+                CHECK(gaps_thick < gaps_plain + 0.02);
+            }
+            // Not over the edge of the surface.
+            CHECK(mm2(area(diff(half.covered(), offset(shape, float(scale_(0.5 * line_spacing)))))) < 0.5);
+        }
+}
+
+TEST_CASE("Decorative first layer: thicker turns and corners without new stops", "[TiledInfill][DecorativeFirstLayer]") {
+    const ExPolygon shape = rectangle(-22.5, -22.5, 45., 45.);
+    for (const auto &[name, pattern] : patterns)
+        for (bool outline : { true, false }) {
+            const Filled plain = fill_tiles(pattern, shape, 12., outline, 0.2, 0.25), thick = fill_tiles(pattern, shape, 12., outline, 0.2, 0.25, true);
+            const size_t lines_plain = joined_lines(plain).size(), lines_thick = joined_lines(thick).size();
+            // The widest piece and the length of the thicker ones, mm.
+            double widest = 0., thicker = 0., length = 0., length_plain = 0.;
+            for (size_t i = 0; i < thick.polylines.size(); ++ i) {
+                const double l = unscaled<double>(thick.polylines[i].length());
+                widest   = std::max(widest, thick.spacings[i]);
+                length  += l;
+                thicker += thick.spacings[i] > 1.2 * line_spacing ? l : 0.;
+            }
+            for (const Polyline &polyline : plain.polylines)
+                length_plain += unscaled<double>(polyline.length());
+            INFO(name << (outline ? " with" : " without") << " outline: lines " << lines_plain << " -> " << lines_thick << ", length " << length_plain << " -> " << length
+                 << " mm, " << thicker << " mm of it thicker, the widest " << widest << " mm, plastic + " << 100. * (thick.printed() / plain.printed() - 1.) << " %");
+            if (std::getenv("PS_TILED_REPORT"))
+                WARN("report");
+            REQUIRE(thick.polylines.size() == thick.spacings.size());
+            CHECK(lines_thick <= lines_plain);
+            // Only tiny strokes at the ends are left out.
+            // The ends of the outline reach a bit further.
+            CHECK(length < 1.005 * length_plain);
+            CHECK(length > 0.99 * length_plain);
+            CHECK(thicker > 0.);
+            CHECK(thicker < 0.25 * length);
+            // 60 % more at most, of a spacing fitted to the tile.
+            CHECK(widest < 1.6 * 1.25 * line_spacing);
+            CHECK(thick.printed() > 0.94 * plain.printed());
+            CHECK(thick.printed() < 1.05 * plain.printed());
+        }
+}
+
+TEST_CASE("Decorative first layer: no plastic piling up where the lines meet", "[TiledInfill][DecorativeFirstLayer]") {
+    const ExPolygon shape = rectangle(-22.5, -22.5, 45., 45.);
+    // The most and the least plastic around any point, weighted average over about 1.5 mm, 1 = a full layer. Not at the edge, where the perimeters are.
+    const auto extremes = [](const Filled &filled) {
+        constexpr int       cells = 450, reach = 15;
+        constexpr double    cell  = 0.1;
+        std::vector<double> plastic(cells * cells, 0.);
+        for (size_t i = 0; i < filled.polylines.size(); ++ i)
+            for (const Line &line : filled.polylines[i].lines()) {
+                const Vec2d a = unscaled(line.a), v = unscaled(line.b) - a;
+                const int   n = int(v.norm() / 0.05) + 1;
+                for (int j = 0; j < n; ++ j) {
+                    const Vec2d p = (a + v * ((j + 0.5) / n) + Vec2d(22.5, 22.5)) / cell;
+                    if (p.x() >= 0. && p.y() >= 0. && p.x() < cells && p.y() < cells)
+                        plastic[int(p.y()) * cells + int(p.x())] += v.norm() / n * filled.spacings[i];
+                }
+            }
+        std::pair<double, double> out { 0., 10. };
+        // Along the rows, then along the columns.
+        for (int step : { 1, cells }) {
+            std::vector<double> spread(plastic.size(), 0.);
+            double              weights = 0.;
+            for (int k = - reach; k <= reach; ++ k)
+                weights += std::exp(-0.5 * k * k * cell * cell / 0.25);
+            for (int k = - reach; k <= reach; ++ k) {
+                const double weight = std::exp(-0.5 * k * k * cell * cell / 0.25) / weights;
+                for (int i = reach * step; i + reach * step < int(plastic.size()); ++ i)
+                    spread[i] += weight * plastic[i + k * step];
+            }
+            plastic = std::move(spread);
+        }
+        for (int y = 2 * reach; y + 2 * reach < cells; ++ y)
+            for (int x = 2 * reach; x + 2 * reach < cells; ++ x) {
+                const double value = plastic[y * cells + x] / (cell * cell);
+                out = { std::max(out.first, value), std::min(out.second, value) };
+            }
+        return out;
+    };
+    for (const auto &[name, pattern] : patterns)
+        for (bool outline : { true, false }) {
+            const auto [most_other, least_other] = extremes(fill_tiles(pattern, shape, 20., outline, 0.24, 0.45));
+            const auto [most, least]             = extremes(fill_tiles(pattern, shape, 20., outline, 0.24, 0.45, true));
+            INFO(name << (outline ? " with" : " without") << " outline: " << least << " to " << most << ", on the other layers " << least_other << " to " << most_other);
+            if (std::getenv("PS_TILED_REPORT"))
+                WARN("report");
+            // Only thinner where other lines cover it, so a bit too much stays: 1.9 in the star of Penrose without that.
+            CHECK(most < 1.65);
+            CHECK(least > 0.95 * least_other);
+            // Star in the middle.
+            if (pattern == ipPenrose && outline)
+                CHECK(most < most_other);
+        }
+}
+
+namespace {
+
+// Solid infill of a layer: its lines and their widths.
+struct LayerFill {
+    std::vector<Points> lines;
+    std::vector<float>  widths;
+
+    bool operator==(const LayerFill &rhs) const { return lines == rhs.lines && widths == rhs.widths; }
+    // Share of the length printed over a tenth wider than most of it.
+    double thicker() const
+    {
+        std::vector<std::pair<float, double>> sorted;
+        double all = 0., thick = 0., half = 0.;
+        for (size_t i = 0; i < lines.size(); ++ i) {
+            sorted.emplace_back(widths[i], Polyline(lines[i]).length());
+            all += sorted.back().second;
+        }
+        std::sort(sorted.begin(), sorted.end());
+        // Half of the length is narrower: without the outline there are more short connections than lines.
+        float usual = 0.f;
+        for (const auto &[width, length] : sorted)
+            if (half < 0.5 * all) {
+                usual = width;
+                half += length;
+            }
+        for (const auto &[width, length] : sorted)
+            thick += width > 1.1f * usual ? length : 0.;
+        return thick / all;
+    }
+};
+
+void collect(const ExtrusionEntity &entity, LayerFill &out)
+{
+    if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection*>(&entity)) {
+        for (const ExtrusionEntity *e : collection->entities)
+            collect(*e, out);
+    } else if (const auto *multi = dynamic_cast<const ExtrusionMultiPath*>(&entity)) {
+        for (const ExtrusionPath &path : multi->paths)
+            collect(path, out);
+    } else if (const auto *path = dynamic_cast<const ExtrusionPath*>(&entity)) {
+        out.lines.emplace_back(path->polyline.points);
+        out.widths.emplace_back(path->width());
+    }
+}
+
+struct BottomAndTop { LayerFill bottom, top; };
+
+// A flat box without walls: the overlap changes the tiles only, not the area to fill.
+BottomAndTop slice_box(const std::string &pattern, bool outline, const std::string &overlap)
+{
+    Print print;
+    Model model;
+    init_print({ make_cube(30., 30., 1.) }, print, model, DynamicPrintConfig::full_print_config_with({
+        { "top_fill_pattern", pattern }, { "bottom_fill_pattern", pattern }, { "solid_infill_tile_size", 12 }, { "solid_infill_tile_outline", outline ? "1" : "0" },
+        { "infill_overlap", overlap }, { "perimeters", 0 }, { "skirts", 0 }, { "layer_height", 0.2 }, { "first_layer_height", 0.2 }
+    }));
+    print.process();
+    BottomAndTop out;
+    const PrintObject &object = *print.objects().front();
+    for (const LayerRegion *region : object.layers().front()->regions())
+        collect(region->fills(), out.bottom);
+    for (const LayerRegion *region : object.layers().back()->regions())
+        collect(region->fills(), out.top);
+    REQUIRE(! out.bottom.lines.empty());
+    REQUIRE(! out.top.lines.empty());
+    return out;
+}
+
+} // namespace
+
+TEST_CASE("Decorative first layer: thicker turns only on the first layer", "[TiledInfill][DecorativeFirstLayer]") {
+    for (const auto &[name, pattern] : patterns)
+        for (bool outline : { true, false }) {
+            const BottomAndTop box = slice_box(name, outline, "25%");
+            INFO(name << (outline ? " with" : " without") << " outline: thicker " << 100. * box.bottom.thicker() << " % of the first layer, " << 100. * box.top.thicker() << " % of the top");
+            CHECK(box.bottom.thicker() > 0.005);
+            CHECK(box.top.thicker() < 0.5 * box.bottom.thicker());
+        }
+    CHECK(slice_box("monotonic", true, "25%").bottom.thicker() == 0.);
+}
+
+TEST_CASE("Decorative first layer: where the overlap setting counts", "[TiledInfill][DecorativeFirstLayer]") {
+    for (const auto &[name, pattern] : patterns) {
+        INFO(name);
+        const BottomAndTop on_25 = slice_box(name, true, "25%"), on_45 = slice_box(name, true, "45%");
+        // With the outline on all layers.
+        CHECK(! (on_25.top == on_45.top));
+        // Penrose always has 45 % at least on the first layer.
+        CHECK((on_25.bottom == on_45.bottom) == (pattern == ipPenrose));
+        // Without it on the first layer only.
+        const BottomAndTop off_25 = slice_box(name, false, "25%"), off_45 = slice_box(name, false, "45%");
+        CHECK(! (off_25.bottom == off_45.bottom));
+        CHECK(off_25.top == off_45.top);
+    }
+    CHECK(slice_box("monotonic", true, "25%").bottom == slice_box("monotonic", true, "45%").bottom);
 }
 
 TEST_CASE("Tiled infill: the outline follows the borders of the tiles", "[TiledInfill]") {
