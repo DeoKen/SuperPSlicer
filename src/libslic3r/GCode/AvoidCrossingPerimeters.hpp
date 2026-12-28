@@ -85,8 +85,9 @@ private:
     // Layer m_external was built from.
     const Layer   *m_external_layer { nullptr };
 
-    // avoid_travel_island: travel between two islands crossing the gap where they are nearest.
-    Polyline travel_between_islands(const Layer &layer, const Point &start, const Point &end, double weight);
+    // avoid_travel_island: travel between two islands crossing the gap where they are nearest. `planned`: the travel planned
+    // as usual, returned unchanged (empty result) unless the crossing costs less.
+    Polyline travel_between_islands(const Layer &layer, const Point &start, const Point &end, double weight, const Polyline &planned);
     // Layer m_internal was built from (stock builds it lazily from the layer current at the first travel, which may still be
     // the previous layer at a layer change); the islands of avoid_travel_island are taken from the same layer.
     const Layer                                        *m_internal_layer { nullptr };

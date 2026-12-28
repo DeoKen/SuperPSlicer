@@ -8,6 +8,8 @@
 #include "libslic3r/GCode/GCodeProcessor.hpp"
 #include "libslic3r/PrintConfig.hpp"
 #include "libslic3r/TriangleMesh.hpp"
+
+#include <boost/algorithm/string/predicate.hpp>
 #include "test_data.hpp"
 
 using namespace Slic3r;
@@ -99,6 +101,66 @@ TEST_CASE("No scarf joint near overhangs", "[Seams][Scarf]") {
         auto defaults = DynamicPrintConfig::full_print_config();
         CHECK_FALSE(defaults.opt_bool("scarf_seam_not_near_overhangs"));
     }
+}
+
+// The inner perimeters start where the scarf joint of the external one starts. With staggered inner seams each inner loop
+// decided on its own from its moved seam: next to a rounded corner some loops of an island started at the seam and the others
+// 20 mm away, with a travel and a retraction between them. Now the loops of an island decide together.
+TEST_CASE("Staggered inner seams follow the scarf decision of the external perimeter", "[Seams][Scarf][ScarfStaggered]") {
+    auto config = DynamicPrintConfig::full_print_config_with({
+        { "scarf_seam_placement",          "everywhere" },
+        { "scarf_seam_not_near_overhangs", "1" },
+        { "scarf_seam_length",             "20" },
+        { "staggered_inner_seams",         "1" },
+        { "seam_position",                 "rear" },
+        { "perimeters",                    3 },
+        { "layer_height",                  0.2 },
+        { "first_layer_height",            0.2 },
+    });
+    // 40 x 25 x 3 mm box with corners of 1.5 mm radius, turned by 10 degrees: the rear seam is just past a corner.
+    indexed_triangle_set corners;
+    for (const Vec2d &c : { Vec2d(1.5, 1.5), Vec2d(38.5, 1.5), Vec2d(38.5, 23.5), Vec2d(1.5, 23.5) }) {
+        indexed_triangle_set cylinder = its_make_cylinder(1.5, 3., 2. * PI / 96.);
+        for (Vec3f &v : cylinder.vertices)
+            v += Vec3f(float(c.x()), float(c.y()), 0.f);
+        its_merge(corners, cylinder);
+    }
+    TriangleMesh part{ its_convex_hull(corners) };
+    part.rotate_z(float(10. * PI / 180.));
+    const std::string gcode = Test::slice({ part }, config);
+
+    // Per layer: the start of each inner perimeter loop and of the external perimeter loop that follows them.
+    double worst = 0.;
+    int    loops = 0;
+    std::string type;
+    bool  in_loop = false;
+    std::vector<Vec2d> inner_starts;
+    GCodeReader parser;
+    parser.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+        if (boost::starts_with(line.raw(), ";TYPE:")) {
+            type    = line.raw().substr(6);
+            in_loop = false;
+        } else if (line.cmd_is("G1") && (line.has(X) || line.has(Y))) {
+            const Vec2d start(self.x(), self.y());
+            if (line.has(E) && line.e() > 0) {
+                if (! in_loop) {
+                    in_loop = true;
+                    if (type == "Perimeter")
+                        inner_starts.push_back(start);
+                    else if (type == "External perimeter") {
+                        for (const Vec2d &inner : inner_starts)
+                            worst = std::max(worst, (inner - start).norm());
+                        loops += int(inner_starts.size());
+                        inner_starts.clear();
+                    }
+                }
+            } else
+                in_loop = false;
+        }
+    });
+    REQUIRE(loops > 0);
+    // Before the fix: 18.4 mm. The inner loops are staggered by their depth, a little over 1 mm for the third one.
+    CHECK(worst < 3.);
 }
 
 // Fork: the preview shows a seam marker at both ends of each scarf joint ramp (GCodeProcessor, "Seams" option).

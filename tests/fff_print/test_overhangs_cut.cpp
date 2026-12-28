@@ -550,3 +550,69 @@ TEST_CASE("Overhangs cut: an object that slices to nothing", "[OverhangsCut]") {
     Test::init_print({ TriangleMesh(its_make_cube(0.3, 0.3, 0.025)) }, print, model, config);
     CHECK_THROWS_WITH(print.process(), Catch::Matchers::ContainsSubstring("No layers were detected"));
 }
+
+TEST_CASE("Overhangs cut: the top of a counterbore along Y open on the face, no bridges across corners", "[OverhangsCut][OverhangsCutCorners]") {
+    // User, 2026-12-27 (Banister2StudShort): a 10 mm counterbore along Y with a rounded mouth, 4 mm deep from the face of the
+    // part, 1.25 mm from its side, then a 5.4 mm hole. In the layer before the model closes over the counterbore, the ceiling
+    // the cut still owed on each side of the gap is anchored on its side and the far end only; lines across those corners were
+    // kept as bridges (triangles), and the next layer closed in diagonal pieces with small holes. Model: a 21.25 x 12 x 20 mm
+    // block, the counterbore (radius 5, Y 0..4, its mouth widened by a 45 degree cone to radius 5.9 on the face) and the hole
+    // (radius 2.7, through) along Y at X 6.25, Z 9; the layers of the user's profile.
+    TriangleMesh block(its_make_cube(21.25, 12., 20.));
+    {
+        // (A full turn of 2 pi / 64 steps would repeat the first point of the cone, CGAL refuses the mesh.)
+        TriangleMesh mouth(its_make_cone(6.4, 6.4, 2. * PI / 63.9));
+        mouth.transform(Geometry::assemble_transform(Vec3d(6.25, -0.5, 9.), Vec3d(-0.5 * PI, 0., 0.)));
+        MeshBoolean::cgal::minus(block, mouth);
+    }
+    for (const auto &[radius, length] : { std::pair{ 5., 4. }, std::pair{ 2.7, 14. } }) {
+        TriangleMesh hole(its_make_cylinder(radius, length + 1., 2. * PI / 64.));
+        hole.transform(Geometry::assemble_transform(Vec3d(6.25, -1., 9.), Vec3d(-0.5 * PI, 0., 0.)));
+        MeshBoolean::cgal::minus(block, hole);
+    }
+    std::vector<std::vector<ExPolygons>> layers;
+    std::vector<double> print_z;
+    Point origin;
+    for (const char *slope : { "0", "35%" }) {
+        DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+        config.set_deserialize_strict({ { "layer_height", "0.26" }, { "first_layer_height", "0.25" }, { "nozzle_diameter", "0.4" },
+                                        { "perimeters", "2" }, { "fill_density", "15%" }, { "overhangs_max_slope", slope } });
+        Print print;
+        Model model;
+        Test::init_print({ block }, print, model, config);
+        print.process();
+        layers.emplace_back();
+        print_z.clear();
+        for (const Layer *layer : print.objects().front()->layers()) {
+            layers.back().push_back(layer->lslices);
+            print_z.push_back(layer->print_z);
+        }
+        origin = get_extents(print.objects().front()->layers().front()->lslices).min;
+    }
+    REQUIRE(layers[0].size() == layers[1].size());
+    const auto mm2 = [](const auto &polys) { return Slic3r::area(polys) / (scale_(1.) * scale_(1.)); };
+    // The middle of the counterbore's ceiling.
+    const Point middle = origin + Point(scaled<coord_t>(6.25), scaled<coord_t>(2.));
+    size_t cut_layers = 0, gap_layers = 0, closing = 0;
+    for (size_t i = 1; i < layers[0].size(); ++ i) {
+        if (mm2(xor_ex(layers[0][i], layers[1][i])) > 0.1)
+            ++ cut_layers;
+        if (print_z[i] < 12.5)
+            // The hole and the bridge over it (Z 11.7).
+            continue;
+        if (! expolygons_contain(layers[0][i], middle)) {
+            // The model has the gap over the counterbore from the face to its far end: nothing to bridge, the cut grows by the
+            // slope only (1.5 x 0.14 mm at most, see apply_overhangs_cut()). Before: 1.4 mm2 more (two triangles) in the
+            // last of these layers.
+            ++ gap_layers;
+            INFO("layer " << i << " Z " << print_z[i]);
+            CHECK(mm2(diff_ex(layers[1][i], offset_ex(layers[1][i - 1], float(scale_(1.5 * 0.14 + 0.02))))) < 0.05);
+        } else if (closing == 0)
+            closing = i;
+    }
+    CHECK(cut_layers > 5);
+    CHECK(gap_layers > 3);
+    // Then one bridge over the counterbore.
+    REQUIRE(closing > 0);
+    CHECK(expolygons_contain(layers[1][closing], middle));
+}

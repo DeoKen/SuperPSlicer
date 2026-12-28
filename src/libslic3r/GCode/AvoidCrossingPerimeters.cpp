@@ -1228,7 +1228,7 @@ Polyline AvoidCrossingPerimeters::travel_to(const GCodeGenerator &gcodegen, cons
             // Between two islands: cross the gap where they are nearest (avoid_travel_island, from SuperSlicer).
             if (travel_intersection_count > 0 && ! is_support_layer && gcodegen.config().avoid_travel_island)
                 if (Polyline jump = this->travel_between_islands(m_internal_layer != nullptr ? *m_internal_layer : *gcodegen.layer(), start, end,
-                                                                 gcodegen.config().avoid_travel_island_weight.value); ! jump.empty())
+                                                                 gcodegen.config().avoid_travel_island_weight.value, result_pl); ! jump.empty())
                     result_pl = std::move(jump);
         }
     } else if(use_external) {
@@ -1282,8 +1282,10 @@ Polyline AvoidCrossingPerimeters::travel_to(const GCodeGenerator &gcodegen, cons
 //     weight * (travel inside the first island) + (gap crossed over the void) + weight * (travel inside the second island)
 // is minimal, the distances inside the islands estimated as straight lines. The candidates are the points of the internal
 // boundaries of both islands, every 1 mm, with the nearest point of the other island. The travels inside the islands are
-// planned as usual. Returns an empty polyline if the straight travel is as good (cost not below (1 + weight) * straight length).
-Polyline AvoidCrossingPerimeters::travel_between_islands(const Layer &layer, const Point &start, const Point &end, const double weight)
+// planned as usual. Returns an empty polyline if the straight travel is as good (cost not below (1 + weight) * straight length,
+// as SuperSlicer) or if the travel planned as usual (`planned`) costs as little, both measured on the real paths.
+Polyline AvoidCrossingPerimeters::travel_between_islands(const Layer &layer, const Point &start, const Point &end, const double weight,
+                                                         const Polyline &planned)
 {
     auto island_of = [&layer](const Point &p) -> int {
         for (size_t i = 0; i < layer.lslices.size() && i < layer.lslices_ex.size(); ++ i)
@@ -1412,6 +1414,24 @@ Polyline AvoidCrossingPerimeters::travel_between_islands(const Layer &layer, con
     };
     Polyline out = travel_inside(start, inside(best_leave));
     append(out.points, travel_inside(inside(best_enter), end).points);
+    // The cost above estimates the travels inside the islands as straight lines and is compared with the straight travel only:
+    // a crossing found that way was taken even where the travel planned as usual crossed as little void or less, around a hole
+    // of the island it doubled the travel (2026-12-27: Xol +5.8 m of travel, +2.9 min). The same cost, weight * (inside the
+    // islands of the layer) + (over the void), of both paths as they are printed: the planned one is kept unless the crossing
+    // costs less.
+    auto cost = [&layer, weight](const Polyline &path) {
+        const BoundingBox bbox = get_extents(path);
+        double inside_length = 0.;
+        for (size_t i = 0; i < layer.lslices.size() && i < layer.lslices_ex.size(); ++ i)
+            if (layer.lslices_ex[i].bbox.overlap(bbox))
+                for (const Polyline &pl : intersection_pl(Polylines{ path }, layer.lslices[i]))
+                    inside_length += pl.length();
+        const double length = path.length();
+        inside_length = std::min(inside_length, length);
+        return weight * inside_length + (length - inside_length);
+    };
+    if (cost(out) >= cost(planned))
+        return {};
     return out;
 }
 

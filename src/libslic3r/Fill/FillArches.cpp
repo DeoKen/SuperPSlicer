@@ -162,7 +162,9 @@ void FillArches::_fill_surface_single(
     ExPolygon                      expolygon,
     Polylines                     &polylines_out)
 {
-    Polylines    fill_lines = intersection_pl(this->lines, offset_ex(expolygon, - scaled<float>(0.5 * this->spacing - this->overlap)));
+    // The expolygon is already shrunk by half a line width (Fill::fill_surface()): ends on its edge are the ones that connect_infill()
+    // joins along the walls or anchors (shrunk once more, no line touched it, every piece was printed on its own).
+    Polylines    fill_lines = intersection_pl(this->lines, expolygon);
     const double min_length = scaled<double>(2. * this->spacing);
     fill_lines.erase(std::remove_if(fill_lines.begin(), fill_lines.end(), [min_length](const Polyline &pl) { return pl.length() < min_length; }), fill_lines.end());
     if (params.dont_connect() || fill_lines.size() <= 1)

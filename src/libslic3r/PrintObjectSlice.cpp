@@ -623,6 +623,33 @@ bool overhangs_cut_around_closing_hole(const ExPolygon &area, const ExPolygons *
     return false;
 }
 
+// Unit normal into the area of the edge of `area` nearest to `pt` (the mean of the edges as near, at a corner).
+Vec2d overhangs_cut_inward_normal(const ExPolygon &area, const Point &pt)
+{
+    double best = std::numeric_limits<double>::max();
+    Vec2d  sum  = Vec2d::Zero();
+    const auto add_polygon = [&](Polygon polygon, bool contour) {
+        // Area to the left of the edges: contour counterclockwise, holes clockwise.
+        if (contour) polygon.make_counter_clockwise(); else polygon.make_clockwise();
+        for (const Line &edge : polygon.lines()) {
+            if (edge.a == edge.b)
+                continue;
+            const double d = edge.distance_to(pt);
+            const Vec2d  dir = (edge.b - edge.a).cast<double>().normalized();
+            const Vec2d  normal(- dir.y(), dir.x());
+            if (d < best - SCALED_EPSILON) {
+                best = d;
+                sum  = normal;
+            } else if (d <= best + SCALED_EPSILON)
+                sum += normal;
+        }
+    };
+    add_polygon(area.contour, true);
+    for (const Polygon &hole : area.holes)
+        add_polygon(hole, false);
+    return sum.norm() > 0 ? Vec2d(sum.normalized()) : sum;
+}
+
 ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons &lower, const ExPolygons &material, const ExPolygons *upper, coord_t spacing, double max_length)
 {
     if (overhangs_cut_around_closing_hole(area, upper, spacing))
@@ -670,13 +697,27 @@ ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons
                 if (longest == nullptr || l.length() > longest->length())
                     longest = &l;
             if (longest != nullptr) {
-                const Point mid = longest->midpoint();
-                double dist = std::numeric_limits<double>::max();
-                for (const Polygon &anchor : anchor_polys)
-                    for (const Line &edge : anchor.lines())
-                        dist = std::min(dist, edge.distance_to(mid));
-                if (dist < 0.25 * longest->length())
+                // And between walls facing each other (their normals into the area more than 104 degrees apart): a line
+                // across an inside corner, from a wall to the one next to it at about a right angle, holds nothing up
+                // (user, 2026-12-27: on the top of a counterbore along Y open on the face of the part, the side of the
+                // ceiling the cut still owed was anchored on its side and its far end only; triangles across those corners
+                // were kept, the rest cut, and the ceiling closed in diagonal pieces over the next layers). A chord of a
+                // round hole kept by the test below has its normals 106 degrees apart or more.
+                const double facing = overhangs_cut_inward_normal(span, longest->a).dot(overhangs_cut_inward_normal(span, longest->b));
+                if (facing > -0.25)
                     continue;
+                // Between walls about parallel (normals within 25 degrees of opposite) it is a bridge however close its
+                // middle is to another wall: the lines along the far end of that counterbore were left out, a wider hole was
+                // left there to close over the next layers.
+                if (facing > -0.9) {
+                    const Point mid = longest->midpoint();
+                    double dist = std::numeric_limits<double>::max();
+                    for (const Polygon &anchor : anchor_polys)
+                        for (const Line &edge : anchor.lines())
+                            dist = std::min(dist, edge.distance_to(mid));
+                    if (dist < 0.25 * longest->length())
+                        continue;
+                }
             }
         }
         if (max_length > 0) {

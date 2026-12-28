@@ -199,3 +199,52 @@ TEST_CASE("Avoid crossing perimeters: island crossings are repeatable", "[AvoidC
     for (int i = 0; i < 7; ++ i)
         CHECK(slice() == first);
 }
+
+TEST_CASE("Avoid crossing perimeters: an island crossing longer than the planned travel is not taken", "[AvoidCrossing][AvoidTravelIslandCost]") {
+    // 2026-12-27 (Xol: +5.8 m of travel, +2.9 min): the crossing was taken whenever its cost, the travels inside the islands
+    // estimated as straight lines, was below (1 + weight) x the straight travel, also where the travel planned as usual
+    // crossed as little void or less. Two 20 x 20 mm islands 3 mm apart, the gap narrowed to 0.5 mm by a tab at one end: the
+    // nearest crossing is at the tab, travels across the gap elsewhere are shorter straight over it.
+    TriangleMesh mesh = Test::mesh(TestMesh::cube_20x20x20);
+    TriangleMesh right = Test::mesh(TestMesh::cube_20x20x20);
+    right.translate(23.f, 0.f, 0.f);
+    TriangleMesh tab = Test::mesh(TestMesh::cube_20x20x20);
+    tab.scale(Vec3f(0.125f, 0.1f, 1.f));
+    tab.translate(20.f, 0.f, 0.f);
+    mesh.merge(right);
+    mesh.merge(tab);
+    mesh.scale(Vec3f(1.f, 1.f, 0.2f));
+    auto slice = [&mesh](bool island, ExPolygons *islands_out) {
+        Print print;
+        Model model;
+        Test::init_print({ mesh }, print, model, config_with({ { "avoid_travel_island", island }, { "avoid_crossing_not_first_layer", false } }));
+        const std::string gcode = Test::gcode(print);
+        const PrintObject &object = *print.objects().front();
+        ExPolygons islands = object.layers()[object.layers().size() / 2]->lslices;
+        for (ExPolygon &expoly : islands)
+            expoly.translate(object.instances().front().shift);
+        if (islands_out)
+            *islands_out = islands;
+        double travel = 0;
+        bool   known  = false;
+        GCodeReader parser;
+        parser.parse_buffer(gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+            if ((line.cmd_is("G0") || line.cmd_is("G1")) && (line.has(Slic3r::X) || line.has(Slic3r::Y))) {
+                if (known && line.dist_E(self) <= 0)
+                    travel += line.dist_XY(self);
+                known = true;
+            }
+        });
+        return std::make_pair(travel, travel_outside(gcode, islands));
+    };
+    ExPolygons islands;
+    const auto [travel_off, void_off] = slice(false, &islands);
+    const auto [travel_on,  void_on]  = slice(true, nullptr);
+    REQUIRE(islands.size() == 2);
+    INFO("travel off " << travel_off << " mm (" << void_off << " over the void), on " << travel_on << " mm (" << void_on << ")");
+    // Not over more void, and cheaper by the option's own cost, weight 0.4 x (travel inside the islands) + (over the void),
+    // than without it. Before: off 557.6, on 562.7 (90 mm more travel for 51 mm less over the void).
+    const auto cost = [](double travel, double over_void) { return 0.4 * (travel - over_void) + over_void; };
+    CHECK(void_on <= void_off + 0.01);
+    CHECK(cost(travel_on, void_on) < cost(travel_off, void_off) - 5.);
+}

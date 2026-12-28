@@ -377,6 +377,9 @@ boost::variant<Point, Scarf::Scarf> finalize_seam_position(
             return false;
         }};
 
+    // Fork (scarf_seam_not_near_overhangs): the seam of the external perimeter, before the staggering of the inner ones.
+    const SeamChoice unstaggered_choice{seam_choice};
+
     // ExtrusionRole::Perimeter is inner perimeter.
     if (do_staggering) {
         const double depth = (loop_point - seam_choice.position).norm() -
@@ -434,12 +437,19 @@ boost::variant<Point, Scarf::Scarf> finalize_seam_position(
     // (scarf_seam_length, the whole loop with scarf_seam_entire_loop) plus the distance, and the distance on the other side.
     // Also no scarf joint around a sharp corner: where a horizontal hole splits a wall, the scarf joint runs along the
     // face and around the edge of the hole, which moves on every layer, with the same streaks.
+    // Decided from the seam of the external perimeter for all the loops of the island: the inner perimeters start where
+    // the scarf joint of the external one starts, so a staggered inner seam deciding on its own started some of them at
+    // the seam and the others 20 mm away (a travel and a retraction between them).
     if (place_scarf_seam && region->config().scarf_seam_not_near_overhangs.value) {
         const double distance{region->config().scarf_seam_overhang_distance.value};
         const double scarf_length{region->config().scarf_seam_entire_loop ? std::numeric_limits<double>::max() :
                                                                             region->config().scarf_seam_length.value};
-        if (is_overhang || is_overhang_near(seam_choice, perimeter, offset_direction, scarf_length + distance, distance) ||
-            is_corner_on_scarf(seam_choice, perimeter, offset_direction, scarf_length))
+        const bool seam_on_overhang{
+            perimeter.point_classifications[unstaggered_choice.previous_index] == Perimeters::PointClassification::overhang
+            || perimeter.point_classifications[unstaggered_choice.next_index] == Perimeters::PointClassification::overhang
+        };
+        if (seam_on_overhang || is_overhang_near(unstaggered_choice, perimeter, offset_direction, scarf_length + distance, distance) ||
+            is_corner_on_scarf(unstaggered_choice, perimeter, offset_direction, scarf_length))
             place_scarf_seam = false;
     }
 

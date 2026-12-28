@@ -15,6 +15,7 @@
 #include "libslic3r/Layer.hpp"
 #include "libslic3r/Model.hpp"
 #include "libslic3r/Print.hpp"
+#include "libslic3r/Surface.hpp"
 #include "libslic3r/TriangleMesh.hpp"
 
 #include "test_data.hpp"
@@ -170,4 +171,31 @@ TEST_CASE("Arches infill: a sliced block", "[ArchesInfill]") {
             CHECK(std::none_of(object.layers().back()->regions().begin(), object.layers().back()->regions().end(),
                 [](const LayerRegion *layerm) { return layerm->fills().empty(); }));
         }
+}
+
+TEST_CASE("Arches infill: the lines reach the walls and are joined along them", "[ArchesInfill][ArchesAnchors]") {
+    // The lines were clipped to the infill area shrunk a second time by half a line width (Fill::fill_surface() had done it once):
+    // their ends stopped short of the walls (less overlap with the perimeters), connect_infill() found none of them on the edge
+    // and every piece was printed on its own, a travel and a retraction each (2026-12-27). Now as the other patterns: ends on
+    // the edge, joined along it. Two halves of arches in a 20 x 20 mm area, from the wall at X 0 to the middle, 5 mm apart.
+    FillArches fill;
+    fill.spacing = 0.4;
+    fill.overlap = 0.;
+    fill.lines   = { Polyline{ Point::new_scale(0., 5.), Point::new_scale(10., 5.) }, Polyline{ Point::new_scale(0., 10.), Point::new_scale(10., 10.) } };
+    Surface surface(stInternal, ExPolygon(square(0., 0., 20., 20.).front()));
+    FillParams params;
+    params.density           = 0.05f;
+    params.anchor_length     = 2.4f;
+    params.anchor_length_max = 12.f;
+    params.dont_adjust       = true;
+    const Polylines out = fill.fill_surface(&surface, params);
+    REQUIRE(out.size() == 1);
+    // From the middle to the wall (inside it by half a line width), along it, back to the middle.
+    CHECK(total(out) == Catch::Approx(2. * 9.8 + 5.).margin(0.01));
+    CHECK(unscaled(get_extents(out).min.x()) == Catch::Approx(0.2).margin(0.001));
+    // Without anchors (infill_anchor_max 0): the halves on their own, still up to the edge.
+    params.anchor_length = params.anchor_length_max = 0.f;
+    const Polylines apart = fill.fill_surface(&surface, params);
+    CHECK(apart.size() == 2);
+    CHECK(total(apart) == Catch::Approx(2. * 9.8).margin(0.01));
 }

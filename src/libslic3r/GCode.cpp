@@ -4009,7 +4009,8 @@ std::string GCodeGenerator::extrude_smooth_path(
     }
 
     // reset acceleration
-    gcode += m_writer.set_print_acceleration(fast_round_up<unsigned int>(default_acceleration_value(m_config)));
+    if (! m_keep_print_acceleration)
+        gcode += m_writer.set_print_acceleration(fast_round_up<unsigned int>(default_acceleration_value(m_config)));
 
     if (is_loop) {
         GCode::SmoothPath wipe{smooth_path.begin() + wipe_offset, smooth_path.end()};
@@ -4063,6 +4064,14 @@ std::string GCodeGenerator::region_gcode(const PrintRegion &region)
     return gcode;
 }
 
+// True if the path b starts at the last point of the path a.
+static bool starts_where_ends(const GCode::SmoothPath &a, const GCode::SmoothPath &b)
+{
+    if (a.empty() || b.empty() || a.back().path.empty() || b.front().path.empty())
+        return false;
+    return a.back().path.back().point == b.front().path.front().point;
+}
+
 std::string GCodeGenerator::extrude_infill_ranges(
     const std::vector<InfillRange> &infill_ranges,
     const std::string &comment
@@ -4086,8 +4095,12 @@ std::string GCodeGenerator::extrude_infill_ranges(
                     }
                 m_adaptive_pa_mm3_per_mm_fixed = length > 0. ? volume / length : 0.;
             }
-            for (const GCode::SmoothPath &path : infill_range.items) {
-                gcode += this->extrude_smooth_path(path, false, comment, -1.0);
+            for (auto it = infill_range.items.begin(); it != infill_range.items.end(); ++ it) {
+                // A path starting where this one ends (no travel between them) sets its acceleration before it moves.
+                const auto next = std::next(it);
+                m_keep_print_acceleration = next != infill_range.items.end() && starts_where_ends(*it, *next);
+                gcode += this->extrude_smooth_path(*it, false, comment, -1.0);
+                m_keep_print_acceleration = false;
                 if (no_wipe)
                     m_wipe.reset_path();
             }

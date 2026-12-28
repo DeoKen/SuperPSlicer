@@ -391,6 +391,10 @@ in object modifiers).
   islands (sampled every 1 mm, nearest point of the other island from an edge grid). It is used when its cost is below
   `(1 + weight) * straight length` (as SuperSlicer); the parts inside the islands are planned as usual. This is a new
   implementation of SuperSlicer's idea on PrusaSlicer's travel planner, not a line by line port.
+  The crossing is then compared with the travel planned without it, by the same cost (inside the islands times the
+  weight, over the void in full): it is only taken when it is cheaper (2026-12-27). Before, a crossing beside the line
+  of travel could replace a short way around and made the travels longer: on the user's Xol plate 5.8 m and 2.9 min more
+  than with the option off; now 1.7 m more (139.7 m instead of 143.7 m).
   The islands are taken from the layer the internal boundary was built from (`m_internal_layer`): stock builds the
   boundary lazily from the layer current at the first travel, which at a layer change is still the previous layer, and
   the order of `Layer::lslices` changes from run to run. Mixing the two layers made the output differ between runs
@@ -403,6 +407,8 @@ in object modifiers).
 **How to test.** `fff_print_tests "[AvoidCrossing]"` (and PrusaSlicer's `"[AvoidCrossingPerimeters]"`). Manually: turn on
 avoid crossing perimeters, slice a plate of small parts close together as one object (or a part with separate islands)
 and look at the travel moves in the preview with "Find smallest crossing" on and off.
+`[AvoidTravelIslandCost]`: two cubes 3 mm apart with a tab between them at one end; with the option the travels cost less
+(weight 0.4 inside, the void in full) than without it and go no farther over the void.
 
 ---
 
@@ -1942,6 +1948,9 @@ with `offset_along_perimeter()`. `is_corner_on_scarf()` walks the scarf joint th
 placer marks as not smooth (`angle_types`: convex over 10°, concave over 15°, 0.25 / 0.5 mm arms, so curves under about
 3 mm radius count too). The seam's own corner is skipped: a run of corner points of one kind (convex or concave) that
 starts within 1 mm of the seam, however long (rounded corners). Decided per loop at G-code export, so the seam placer cache (section 21) is unaffected.
+The test uses the seam point before `staggered_inner_seams` moves it along the inner loops (2026-12-27): the inner loops
+follow the decision of the external loop. Before, a staggered inner seam that landed beside an overhang dropped its
+scarf joint while the external loop kept its, which split the island into more pieces (WoodHolderSide: 218 retracts less).
 
 **How to test.** `fff_print_tests "[Scarf]"` (`cube_with_hole` on its side, a horizontal hole: fewer scarf joints on the overhang layers, the other
 layers fewer too, where the scarf joint would go around the hole edge; a 20 mm cube with a 10 mm scarf joint keeps all of
@@ -1949,6 +1958,7 @@ them). Manual: scarf joint "Everywhere", seam "Rear", a part with a horizontal h
 the option the scarf ramps (Z rising inside the external perimeter) start beside the hole on the hole layers, with it
 those layers have a plain seam. On the user's plate (`WoodHolderSide_PLA-PolyMaker.3mf`, 2026-10-28) the tab with the
 hole on Banister2StudSide has no scarf on the hole layers (34.3-39.5 mm), the faces above and below keep theirs.
+`[ScarfStaggered]`: with staggered inner seams, the inner loops of an island have a scarf joint exactly when its external loop has one.
 
 **Seeing the scarf joints in the preview.** With the legend's *Seams* option on, the preview shows a seam marker at
 both ends of each scarf joint ramp, besides the stock marker where the loop ends. `GCodeProcessor::process_G1()` stores
@@ -2092,6 +2102,13 @@ Rules of our own, found on the user's screw hole block with their profile (25 %,
   touches the wall twice and was kept as a bridge, in random pieces per layer (the blue bits and purple wedges along the
   slot of SideSupport_A; on a slot whose walls lean in, stray pieces past the slope). A bridge across a gap has its middle
   half the gap away.
+- **No bridge across an inside corner, every bridge between parallel walls** (2026-12-27): the inward directions of the
+  support at the two ends of the line are compared. Less than 104 degrees apart (two walls meeting at a corner), the line
+  holds nothing up and is not a bridge: such lines were kept as triangles across the corners of the L-shaped support at the
+  top of a counterbore open on the face (WoodHolderSide, layer 51: rings and scraps instead of a slope). Within 25 degrees
+  of opposite (walls facing each other), the line is a bridge however close its middle is to another wall: the lines along
+  the far end of that counterbore were left out by the rule above, and a wider hole was left there. A chord of a round hole
+  kept by the rule above has its ends 106 degrees apart or more, so round holes are unchanged.
 
 SuperSlicer's third option, `overhangs_bridge_upper_layers` ("Consider upper bridges": leave empty, on the layers under
 a bridge, the area that bridge will cover, instead of growing overhangs into it), was ported, renamed "Look ahead for
@@ -2113,7 +2130,9 @@ also drives the normal bridges, so it is left unchanged); SuperSlicer's bridge m
 values are converted to -1 (G-code settings import, `Stuff/Scripts/Convert SuperSlicer/convert_ss_bundle.py`); the user's SuperSlicer profile has
 the defaults (0, disabled, 2).
 
-**How to test.** `fff_print_tests "[OverhangsCut]"` (also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
+**How to test.** `fff_print_tests "[OverhangsCut]"` (`[OverhangsCutCorners]`: the top of a counterbore along Y open on the face, with a
+flared mouth: from 12.5 mm up no layer of the cut reaches more than the growth past the layer below, and the hole closes over the
+middle; failed before 2026-12-27 with 1.35 mm2 of bridge across the corners; also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
 without the cut the top closes by more than 0.6 mm per layer, at 50 % (0.2 mm) by at most 0.4 mm (both sides) with a flat
 bridge over 3 mm wide; bridge max length 0 cuts to the top; the options don't change anything while the slope is 0.
 `tests/data/screw_holes.obj` (the screw hole block of `Stuff/Scripts/Test models/overhang_test.py`, written by
@@ -2581,6 +2600,8 @@ half of the gap area and none in Basket Weave and Herringbone on the rectangle; 
 outline ends where the lines of the tile start; no wipe on the first layer, but on the others and with Monotonic. `[DecorativeFirstLayer]`: more
 overlap leaves smaller gaps between lines printed 12 % too narrow and nothing outside of the surface; the thicker pieces add no stops and at most 4 % more
 plastic, and are on the first layer only; nowhere 1.65 times the plastic of a full layer or more; which layers the overlap setting changes, 45 % at least for Penrose. The half pressure advance: `[AdaptivePA]`.
+`[TiledAccel]`: no two acceleration commands in a row on the decorative first layer: where the next line starts at the end of the last one,
+the acceleration is not set back to the default between them (`m_keep_print_acceleration` in `GCode.cpp`, 2026-12-27; on V60Lid 85000 M204 -> 7000, the moves themselves unchanged).
 Private test repo: `[TortureSettings]`, "First layer of the decorative patterns".
 
 ---
@@ -2749,9 +2770,16 @@ squared). `arches_infill()` goes through the layers from the top down, separatel
 of its line, each half moves to its wall by one layer height per layer and ends at walls, solid infill and gradual steps. When the other wall
 gets less than half as far away, a piece turns around. Pieces shorter than 4 x spacing are not printed. It runs twice: before the bridges
 over the infill are made (they are anchored to the lines) and with the final areas before the infill is made.
+The lines are clipped to the area `Fill::fill_surface()` already shrank by half a line width, and then joined along the
+walls or anchored by `connect_infill()` like the other patterns ("Length of the infill anchor", `infill_anchor` and
+`infill_anchor_max`). Before 2026-12-27 they were shrunk once more, no end touched the edge, and every piece was printed
+on its own with a retract and a travel (V60Tray2: 1035 retracts less, 22 %; 0.9 % more plastic for the anchors, with
+the user's anchor length of 50 mm).
 
 **How to test.** `fff_print_tests "[ArchesInfill]"`: lengths, every line carried by the layer below, leaning lines, walls that change with the
 height, turned lines, a sliced block with gradual and combined infill. In the viewer: go down from a top.
+`[ArchesAnchors]`: two lines across a square reach to half a line width from the walls and are joined along the wall into one path;
+with the anchor length 0, two paths.
 
 ---
 

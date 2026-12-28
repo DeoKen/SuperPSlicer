@@ -8,7 +8,7 @@ set(SLIC3R_VERSION "2.9.8")
 set(SLIC3R_BUILD_ID "${SLIC3R_APP_NAME}-${SLIC3R_VERSION}+fork")
 
 # The release of the fork, two digits, 01 to 99. Every release zip needs a new number: raise it, then build.
-set(SLIC3R_FORK_RELEASE "05")
+set(SLIC3R_FORK_RELEASE "06")
 if (NOT SLIC3R_FORK_RELEASE MATCHES "^(0[1-9]|[1-9][0-9])$")
     message(FATAL_ERROR "SLIC3R_FORK_RELEASE in version.inc needs two digits, 01 to 99, not ${SLIC3R_FORK_RELEASE}")
 endif()

@@ -503,6 +503,9 @@ private:
     double                              m_adaptive_pa_scale { 1. };
     double                              m_adaptive_pa_mm3_per_mm_fixed { 0. };
     GCodeExtrusionRole                  m_adaptive_pa_last_role { GCodeExtrusionRole::None };
+    // The next path starts where this one ends: no reset to the default acceleration after it (the next path sets its own
+    // before it moves), e.g. between the lines of the tiled infill, a path for every width.
+    bool                                m_keep_print_acceleration { false };
     // Auxiliary fan (auxiliary_fan_gcode) off, empty if the printer has no auxiliary fan.
     std::string                         m_aux_fan_off_gcode;
     std::unique_ptr<GCode::WipeTowerIntegration> m_wipe_tower;

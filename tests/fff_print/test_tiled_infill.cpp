@@ -470,6 +470,43 @@ TEST_CASE("Decorative infill: no wipe over the first layer", "[TiledInfill][Ferm
     CHECK(wipes("monotonic").first > 0);
 }
 
+// Every line of a tile is a path of its own (each tile has its spacing, the first layer a width per turn). The acceleration was
+// reset to the default after each path and set again before the next one: two M204 between the moves at every turn (107 335 on
+// the first layer of the user's V60Lid, stock: 71). Between paths that touch the reset is left out: the acceleration of every
+// move is the same.
+TEST_CASE("Decorative first layer: no acceleration changes between touching lines", "[TiledInfill][DecorativeFirstLayer][TiledAccel]") {
+    const auto count = [](const std::string &pattern) {
+        const std::string gcode = Test::slice({ TestMesh::cube_20x20x20 }, DynamicPrintConfig::full_print_config_with({
+            { "top_fill_pattern", pattern }, { "bottom_fill_pattern", pattern }, { "solid_infill_tile_size", 6 },
+            { "default_acceleration", 6000 }, { "first_layer_acceleration", 1600 }, { "solid_infill_acceleration", 3900 },
+            { "infill_acceleration", 6000 }, { "perimeter_acceleration", 1600 }, { "gcode_flavor", "klipper" }
+        }));
+        // M204 lines on the first layer, and M204 lines that follow another one without a move between them.
+        std::pair<size_t, size_t> out { 0, 0 };
+        size_t layer = 0;
+        bool   last_was_m204 = false;
+        std::istringstream stream(gcode);
+        for (std::string line; std::getline(stream, line);) {
+            if (line.rfind(";LAYER_CHANGE", 0) == 0)
+                ++ layer;
+            if (line.rfind("M204", 0) == 0) {
+                out.first  += layer == 1;
+                out.second += last_was_m204;
+                last_was_m204 = true;
+            } else if (line.rfind("G1", 0) == 0 || line.rfind("G0", 0) == 0 || line.rfind("G2", 0) == 0 || line.rfind("G3", 0) == 0)
+                last_was_m204 = false;
+        }
+        return out;
+    };
+    for (const auto &[name, pattern] : patterns) {
+        const auto [first_layer, back_to_back] = count(name);
+        INFO(name << ": " << first_layer << " M204 on the first layer, " << back_to_back << " following another one");
+        CHECK(first_layer > 0);
+        // Before: two at every turn of the lines.
+        CHECK(back_to_back == 0);
+    }
+}
+
 // The first layer of the decorative patterns, doc section 48.
 
 TEST_CASE("Decorative first layer: the overlap closes the gaps between narrow lines", "[TiledInfill][DecorativeFirstLayer]") {
