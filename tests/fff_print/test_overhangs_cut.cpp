@@ -551,7 +551,7 @@ TEST_CASE("Overhangs cut: an object that slices to nothing", "[OverhangsCut]") {
     CHECK_THROWS_WITH(print.process(), Catch::Matchers::ContainsSubstring("No layers were detected"));
 }
 
-TEST_CASE("Overhangs cut: the top of a counterbore along Y open on the face, no bridges across corners", "[OverhangsCut][OverhangsCutCorners]") {
+TEST_CASE("Overhangs cut: the top of a counterbore along Y open on the face, no bridges across corners", "[OverhangsCut][OverhangsCutCorners][OverhangsCutClosing]") {
     // User, 2026-12-27 (Banister2StudShort): a 10 mm counterbore along Y with a rounded mouth, 4 mm deep from the face of the
     // part, 1.25 mm from its side, then a 5.4 mm hole. In the layer before the model closes over the counterbore, the ceiling
     // the cut still owed on each side of the gap is anchored on its side and the far end only; lines across those corners were
@@ -615,4 +615,11 @@ TEST_CASE("Overhangs cut: the top of a counterbore along Y open on the face, no 
     // Then one bridge over the counterbore.
     REQUIRE(closing > 0);
     CHECK(expolygons_contain(layers[1][closing], middle));
+    // [OverhangsCutClosing]: the whole of it, in the layer the model closes, and from there on the model as sliced. Before
+    // 2026-12-28 a strip was left along the far end and one along the flared mouth; the cut followed the mouth's slope for 8
+    // more layers.
+    for (size_t i = closing; i < layers[0].size(); ++ i) {
+        INFO("layer " << i << " Z " << print_z[i]);
+        CHECK(mm2(diff_ex(layers[0][i], layers[1][i])) < 0.05);
+    }
 }

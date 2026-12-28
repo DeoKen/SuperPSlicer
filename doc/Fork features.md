@@ -2109,6 +2109,14 @@ Rules of our own, found on the user's screw hole block with their profile (25 %,
   of opposite (walls facing each other), the line is a bridge however close its middle is to another wall: the lines along
   the far end of that counterbore were left out by the rule above, and a wider hole was left there. A chord of a round hole
   kept by the rule above has its ends 106 degrees apart or more, so round holes are unchanged.
+- **Mostly a bridge: all of it** (2026-12-28): if the lines that pass these rules cover half of an unsupported piece or
+  more, the whole piece is bridged in that layer, as PrusaSlicer bridges it. The rest are fringes: along a wall the lines
+  meet at a slant, and along an opening of the layer, like the open end of a horizontal hole or a flared mouth. Left out,
+  they were a strip at the far end of the counterbore and one along its mouth, lopsided, and the cut then followed the
+  mouth's 45 degree slope for up to 8 more layers. It did the same for 2 or 3 layers at the open ends of every horizontal
+  hole that runs out of a face (`wall_round_hole.obj`, the torture model `holes`, SideSupport_A/B, the user's
+  WoodHolderSide, Body1, Xol). Now the cut is the model as sliced from the layer the hole closes; the slope below is
+  unchanged. Pieces where the lines cover less, like the strips along a wall before the hole closes, are as before.
 
 SuperSlicer's third option, `overhangs_bridge_upper_layers` ("Consider upper bridges": leave empty, on the layers under
 a bridge, the area that bridge will cover, instead of growing overhangs into it), was ported, renamed "Look ahead for
@@ -2132,7 +2140,8 @@ the defaults (0, disabled, 2).
 
 **How to test.** `fff_print_tests "[OverhangsCut]"` (`[OverhangsCutCorners]`: the top of a counterbore along Y open on the face, with a
 flared mouth: from 12.5 mm up no layer of the cut reaches more than the growth past the layer below, and the hole closes over the
-middle; failed before 2026-12-27 with 1.35 mm2 of bridge across the corners; also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
+middle; failed before 2026-12-27 with 1.35 mm2 of bridge across the corners. `[OverhangsCutClosing]`, same model: from the layer the hole
+closes, the cut leaves nothing open that the model has; failed before 2026-12-28 from that layer on; also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
 without the cut the top closes by more than 0.6 mm per layer, at 50 % (0.2 mm) by at most 0.4 mm (both sides) with a flat
 bridge over 3 mm wide; bridge max length 0 cuts to the top; the options don't change anything while the slope is 0.
 `tests/data/screw_holes.obj` (the screw hole block of `Stuff/Scripts/Test models/overhang_test.py`, written by

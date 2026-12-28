@@ -599,7 +599,7 @@ void overhangs_cut_smoothen(Polygon &poly, double max_length, double threshold)
 // bridge line spacing, anchored on the lower slices at both ends (two separate anchor pieces) and, if max_length > 0, not
 // longer than max_length over the unsupported area. Like SuperSlicer's BridgeDetector::coverage(), but PrusaSlicer's own
 // detector (used for the bridges) is left unchanged. SuperSlicer's max length test is never reached (good_line is still
-// false there); this one is applied.
+// false there); this one is applied. If those lines cover half of the area or more, the whole area is bridged.
 // A hole of the area that stays empty in the layer above (`upper`, nullptr = nothing above), like the screw hole through
 // the ceiling of a counterbore, is bridged over: the lines may cross it (as the bridge infill does). Without that the
 // lines next to it end in the hole, aren't anchored at both ends, and the ceiling was cut into layers of blobs. An area
@@ -737,6 +737,12 @@ ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons
     if (covered.empty())
         return {};
     covered = union_(covered);
+    // Mostly a bridge: the whole piece is, as PrusaSlicer bridges it in one layer. The rest are its fringes, along a wall the
+    // lines meet at a slant and along an opening of the layer (user, 2026-12-28: the top of a counterbore open on the face of
+    // the part closed with a strip left along its far end and one along the flared mouth; the cut followed the mouth's 45
+    // degree slope for 8 more layers, lopsided, the same at the open ends of every horizontal hole).
+    if (Slic3r::area(intersection(covered, area_polys)) >= 0.5 * span.area())
+        return ExPolygons{ area };
     // Up to the tangents of the holes of the layer along the lines: where the lines fall left up to a line width between
     // the last line and the hole, so the hole printed on the bridges (a screw hole on the square of a counterbore ceiling)
     // had its perimeter over the edge of the bridged area or past it, randomly overhang. Straight, across the area (grown
