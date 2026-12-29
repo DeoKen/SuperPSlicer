@@ -782,3 +782,57 @@ TEST_CASE("Overhangs cut: a hole rising by 3 or 5 degrees closes where the model
     SECTION("2 mm, 5 degrees, through") { check(block_with_hole({ 14., 10., 10. }, 2., 5., 0., false, 4.)); }
     SECTION("16 mm, 5 degrees, blind with a drill point") { check(block_with_hole({ 45., 28., 28. }, 16., 5., 32., true, 10.)); }
 }
+
+TEST_CASE("Overhangs cut: the end of a slanted hole is as sliced", "[OverhangsCut][OverhangsCutSlantedEnd]") {
+    // Sweep of 2026-12-29 over 2055 shapes: the roof of a steep hole and its flat end close like a gable, with a level ridge from wall to
+    // wall, and the drill point of one closes from all sides like a dome.
+    SECTION("10 mm, 60 degrees, flat end") { check_not_cut(block_with_hole({ 30., 16., 36. }, 10., 60., 20., false, 8.), {}, "35%"); }
+    SECTION("10 mm square, 20 degrees, pointed end") { check_not_cut(block_with_hole({ 16., 16., 22. }, 10., 20., 5., true, 9., 4), {}, "35%"); }
+    SECTION("6 mm, 45 degrees, drill point") { check_not_cut(block_with_hole({ 20., 12., 26. }, 6., 45., 12., true, 7.), {}, "35%"); }
+    SECTION("6 mm, 60 degrees, drill point at the face") { check_not_cut(block_with_hole({ 14., 12., 32. }, 6., 60., 3., true, 7.), {}, "35%"); }
+    SECTION("16 mm, 60 degrees, drill point") { check_not_cut(block_with_hole({ 36., 22., 60. }, 16., 60., 32., true, 18.), {}, "35%"); }
+}
+
+TEST_CASE("Overhangs cut: horizontal holes are cut whatever their size, direction and ends", "[OverhangsCut][OverhangsCutLevel]") {
+    // Sum over the layers of what was cut, mm2.
+    const auto cut_of = [](const TriangleMesh &mesh, std::initializer_list<Slic3r::ConfigBase::SetDeserializeItem> items, const char *slope) {
+        const LayerOutlines model = slice_outlines(mesh, items, "0"), cut = slice_outlines(mesh, items, slope);
+        REQUIRE(model.size() == cut.size());
+        double sum = 0;
+        for (size_t i = 0; i < model.size(); ++ i)
+            sum += square_mm(cut_away(model[i].second, cut[i].second));
+        return sum;
+    };
+    SECTION("2 mm, closing in one layer") {
+        // With 2.9.8.08 not cut in 3 of 4 directions: the ceiling rose on one side only.
+        for (const float angle : { 0.f, 30.f, 45.f, 90.f }) {
+            INFO("turned by " << angle << " degrees");
+            TriangleMesh mesh = block_with_hole({ 16., 8., 5. }, 2., 0., 0., false, 2.);
+            mesh.rotate_z(float(angle * PI / 180.));
+            CHECK(cut_of(mesh, {}, "50%") > 1.);
+        }
+    }
+    // A cylinder along X in the middle of a block, from x0 to x1.
+    const auto drill = [](TriangleMesh &block, double radius, double x0, double x1, double y, double z) {
+        TriangleMesh hole(its_make_cylinder(radius, x1 - x0, 2. * PI / 63.9));
+        hole.transform(Geometry::assemble_transform(Vec3d(x0, y, z), Vec3d(0., 0.5 * PI, 0.)));
+        MeshBoolean::cgal::minus(block, hole);
+    };
+    SECTION("closed at both ends") {
+        TriangleMesh block(its_make_cube(30., 14., 14.));
+        drill(block, 4., 5., 25., 7., 7.);
+        CHECK(cut_of(block, {}, "35%") > 20.);
+    }
+    SECTION("counterbore") {
+        // The step to the smaller hole is neither a slope nor a hole that narrows, wherever it is.
+        for (const double depth : { 4., 6.5, 8., 9.5 }) {
+            TriangleMesh block(its_make_cube(16., 16., 16.));
+            drill(block, 5., -1., depth, 8., 8.);
+            drill(block, 2.7, depth - 1., 17., 8., 8.);
+            for (const char *slope : { "15%", "35%" }) {
+                INFO("depth " << depth << ", slope " << slope);
+                CHECK(cut_of(block, {}, slope) > 10.);
+            }
+        }
+    }
+}

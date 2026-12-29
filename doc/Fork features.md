@@ -2045,14 +2045,22 @@ them the layer is left as sliced):
   layer where a slanted hole's mouth in a vertical face closes over can still be trimmed a little (its two horns face
   each other like an arch: 0.4 mm2 in the test; no longer, see the next point). This also left a debossed letter B on the user's
   `CenterSupport_A_B` as sliced (its curves were cut on two layers before).
-  **One decision per hole, by its ceiling** (2026-12-28, `Stuff/README.txt`, a sweep over 7 projects): with a small slope the
-  fronts of a slanted hole reach down its sides, which do face across it, so holes at 20 and 45 degrees and a duct at 75 degrees
-  were cut on some layers. The pieces are now linked from layer to layer to one hole, and `overhangs_cut_level_direction()`
-  measures the height of the ceiling in a grid over the whole opening. A horizontal hole has a direction in which the
-  ceiling stays level (at most 15 %, 8.5 degrees, plus one layer) on 3/4 of the area, and closes from both sides across it. The
-  step from a counterbore to its hole isn't compared. No such direction: the hole is as sliced on all layers.
+  **One decision per hole** (2026-12-28, rewritten 2026-12-29 after a sweep over 2055 shapes, `test_holes_sweep.cpp` in the private test
+  repo): with a small slope the fronts of a slanted hole reach down its sides, which do face across it, so slanted holes were cut on some
+  layers. The pieces are linked to one hole, from layer to layer and on the same layer. All of its fronts together must face
+  across one direction (spread at most 0.25: a hole tilted by 5 degrees closes from its end too), and not more than 3/4 of them one way.
+  Then `overhangs_cut_level_hole()` measures the height of the ceiling in a grid along that direction. Horizontal is a hole with
+  - material on both sides over 3/4 of its length;
+  - the same width (median of each fifth of the length) over 40 % of its length or more (the point of a steep drill at a face is a cone);
+  - a ceiling level along it over 0.6 of its area, rising by at most 20 % (11 degrees; the step from a counterbore to its hole doesn't
+    count);
+  - an open end: a mouth or a room higher than the hole. The roof and the flat end of a slanted hole also meet in a level gable, but it
+    goes from wall to wall. A tunnel closed at both ends has to be level all along, equally wide, with its top in the middle.
+
+  Otherwise the hole is as sliced on all layers. In 2.9.8.08 the direction was looked for in the ceiling itself: of 3000 slices of slanted
+  shapes in the sweep 337 were still cut by more than 0.5 mm2 (now none), and a horizontal 2 mm hole closing in one layer wasn't cut.
   **Bridged across** (2026-12-28): a hole tilted by 3 or 5 degrees closes a bit further along its length in every layer. That
-  part is bridged straight across, in the direction measured above, with the rests up to three lines wide at its ends, and the last bit,
+  part is bridged straight across, in the direction of the hole's fronts, with the rests up to three lines wide at its ends, and the last bit,
   supported all around, is bridged whole. Before, the bridge detector took a diagonal direction and left pockets, and the hole
   closed layers later than the model. With a bridge max length, that length still applies.
   **Closing from both sides** (2026-12-24, torture tests): the material on the other side must come closer too, by a quarter
@@ -2066,7 +2074,9 @@ them the layer is left as sliced):
   within 30 % of each other. A countersink or a drill point narrows by the same step every layer (a cone), a counterbore or a
   blind pocket in one step: not domes. Until 2026-12-28 the largest step only had to be 1.5 x the median: a single
   odd step, from the hole size compensation or the layer a cone starts in, made a dome of it. Also not a dome: a hole that
-  already narrowed below the run or whose middle moves (the top end of a slanted hole), or one under 2 mm wide.
+  already narrowed below the run (the top end of a slanted hole), or one under 2 mm wide. A dome also narrows about evenly
+  (`overhangs_cut_closes_evenly()`, 2026-12-29): the steps around it differ by at most 20 % on average, 30 % if its bottom looks the same
+  turned by 180 degrees about its top. The drill point of a slanted hole closes from all sides too, but unevenly (a third or more).
 - where the cut is still behind the model below (it catches up by the slope after the hole's top), with the whole
   unsupported pieces of the layer touching that strip (the top of a hole the cut hasn't closed yet, its middle too).
 Before 2026-11-16 every overhang was cut, as in SuperSlicer: the user's `Raiser.stl` (a box hanging off a wall with a 45
@@ -2155,7 +2165,8 @@ the defaults (0, disabled, 2).
 A hole of about a micron, left by the hole size compensation, crashed the cut before 2026-12-28 (growing it gives nothing).
 
 **How to test.** `fff_print_tests "[OverhangsCut]"` (new 2026-12-28, with shapes made in the test: `[OverhangsCutTinyHole]` the crash,
-`[OverhangsCutSlanted]` slanted holes as sliced, `[OverhangsCutCones]` drill points and countersinks as sliced, `[OverhangsCutTilted]`
+`[OverhangsCutSlanted]` slanted holes as sliced, `[OverhangsCutSlantedEnd]` (2026-12-29) the ends of slanted holes as sliced,
+`[OverhangsCutLevel]` 2 mm holes in four directions, a closed tunnel and a counterbore cut, `[OverhangsCutCones]` drill points and countersinks as sliced, `[OverhangsCutTilted]`
 holes tilted a little: closed where the model closes, cut the same on both sides. `[OverhangsCutCorners]`: the top of a counterbore along Y open on the face, with a
 flared mouth: from 12.5 mm up no layer of the cut reaches more than the growth past the layer below, and the hole closes over the
 middle; failed before 2026-12-27 with 1.35 mm2 of bridge across the corners. `[OverhangsCutClosing]`, same model: from the layer the hole
