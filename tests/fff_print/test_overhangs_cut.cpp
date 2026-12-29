@@ -623,3 +623,162 @@ TEST_CASE("Overhangs cut: the top of a counterbore along Y open on the face, no 
         CHECK(mm2(diff_ex(layers[0][i], layers[1][i])) < 0.05);
     }
 }
+
+namespace {
+
+// A block with a round (or square, 4 sides) hole from its -X face: `tilt` degrees up from horizontal (90: from below), `depth` deep
+// (0: through), with a drill point of 118 degrees or a flat end. The hole starts at Z `z`.
+TriangleMesh block_with_hole(const Vec3d &size, double diameter, double tilt, double depth, bool drill_point, double z, int sides = 64)
+{
+    TriangleMesh block(its_make_cube(size.x(), size.y(), size.z()));
+    const double angle  = tilt * PI / 180.;
+    const double before = 0.5 * diameter + 1.;
+    const double length = depth > 0 ? depth : 2. * size.x();
+    const double radius = 0.5 * diameter / (sides == 4 ? std::cos(PI / 4.) : 1.);
+    // (A bit more than a full turn divided by the sides would repeat the first point.)
+    const double step   = 2. * PI / (sides - 0.1);
+    const Vec3d  dir(std::cos(angle), 0., std::sin(angle));
+    const Vec3d  mouth = tilt == 90. ? Vec3d(0.5 * size.x(), 0.5 * size.y(), 0.) : Vec3d(0., 0.5 * size.y(), z);
+    const auto place = [&](TriangleMesh mesh, double along) {
+        if (sides == 4)
+            mesh.rotate_z(float(PI / 4.));
+        mesh.transform(Geometry::assemble_transform(mouth + along * dir, Vec3d(0., 0.5 * PI - angle, 0.)));
+        return mesh;
+    };
+    if (drill_point)
+        // Its base a bit inside the straight part.
+        MeshBoolean::cgal::minus(block, place(TriangleMesh(its_make_cone(radius, radius / std::tan(59. * PI / 180.), step)), length - 0.001));
+    MeshBoolean::cgal::minus(block, place(TriangleMesh(its_make_cylinder(radius, length + before, step)), - before));
+    return block;
+}
+
+using LayerOutlines = std::vector<std::pair<double, ExPolygons>>;
+
+LayerOutlines slice_outlines(const TriangleMesh &mesh, std::initializer_list<Slic3r::ConfigBase::SetDeserializeItem> items, const char *slope)
+{
+    DynamicPrintConfig config = DynamicPrintConfig::full_print_config();
+    config.set_deserialize_strict({ { "layer_height", "0.2" }, { "first_layer_height", "0.24" }, { "nozzle_diameter", "0.4" },
+                                    { "perimeters", "1" }, { "fill_density", "0" } });
+    config.set_deserialize_strict(items);
+    config.set_deserialize_strict({ { "overhangs_max_slope", slope } });
+    Print print;
+    Model model;
+    Test::init_print({ mesh }, print, model, config);
+    print.process();
+    LayerOutlines out;
+    for (const Layer *layer : print.objects().front()->layers())
+        out.emplace_back(layer->print_z, layer->lslices);
+    return out;
+}
+
+double square_mm(const ExPolygons &polygons) { return Slic3r::area(polygons) / (scale_(1.) * scale_(1.)); }
+
+// What the cut took away, without slivers of rounding.
+ExPolygons cut_away(const ExPolygons &model, const ExPolygons &cut) { return opening_ex(diff_ex(model, cut), float(scale_(0.03))); }
+
+void check_not_cut(const TriangleMesh &mesh, std::initializer_list<Slic3r::ConfigBase::SetDeserializeItem> items, const char *slope)
+{
+    const LayerOutlines model = slice_outlines(mesh, items, "0"), cut = slice_outlines(mesh, items, slope);
+    REQUIRE(model.size() == cut.size());
+    // The model has overhangs past the slope.
+    double overhang = 0;
+    for (size_t i = 1; i < model.size(); ++ i)
+        overhang = std::max(overhang, square_mm(diff_ex(model[i].second, offset_ex(model[i - 1].second, float(scale_(0.05))))));
+    CHECK(overhang > 0.1);
+    for (size_t i = 0; i < model.size(); ++ i) {
+        INFO("z " << model[i].first);
+        CHECK(square_mm(cut_away(model[i].second, cut[i].second)) < 0.05);
+    }
+}
+
+} // namespace
+
+TEST_CASE("Overhangs cut: a hole of a few microns left by the hole size compensation", "[OverhangsCut][OverhangsCutTinyHole]") {
+    // Sweep of 2026-12-28: a square duct at 75 degrees with a drill point crashed the slicer, the last bit of the point was a hole of 1.3
+    // microns that vanished when it was grown. It is a slanted hole: as sliced.
+    const TriangleMesh mesh = block_with_hole({ 40., 20., 60. }, 10., 75., 20., true, 20., 4);
+    for (const char *layer_height : { "0.3", "0.2" }) {
+        INFO("layer height " << layer_height);
+        check_not_cut(mesh, { { "layer_height", layer_height }, { "hole_size_compensation", "0.1" } }, "35%");
+    }
+}
+
+TEST_CASE("Overhangs cut: slanted holes are left as sliced with a small slope too", "[OverhangsCut][OverhangsCutSlanted]") {
+    // Sweep of 2026-12-28: with 15 % the sides of a slanted hole count as fronts as well, most of them face across it, and it was taken
+    // for a horizontal hole.
+    SECTION("2 mm, 20 degrees, blind") { check_not_cut(block_with_hole({ 16., 12., 14. }, 2., 20., 4., true, 4.), {}, "15%"); }
+    SECTION("3 mm, 20 degrees, through") { check_not_cut(block_with_hole({ 16., 12., 16. }, 3., 20., 0., false, 4.), {}, "15%"); }
+    SECTION("6 mm, 45 degrees, blind") { check_not_cut(block_with_hole({ 20., 16., 20. }, 6., 45., 3., false, 8.), {}, "15%"); }
+    SECTION("10 mm, 20 degrees, blind") { check_not_cut(block_with_hole({ 20., 20., 24. }, 10., 20., 5., false, 8.), {}, "15%"); }
+}
+
+TEST_CASE("Overhangs cut: drill points and countersinks from below are cones, not domes", "[OverhangsCut][OverhangsCutCones]") {
+    // Sweep of 2026-12-28.
+    SECTION("drill point, thick layers, with the bridge layers of floating holes") {
+        // A step of the cone was taken for a floating hole, which got bridge layers, and those made the cone a dome.
+        for (const double diameter : { 3., 25. }) {
+            INFO("diameter " << diameter);
+            const TriangleMesh mesh = block_with_hole({ diameter + 10., diameter + 10., 0.8 * diameter + 4. }, diameter, 90., 0.5 * diameter, true, 0.);
+            check_not_cut(mesh, { { "layer_height", "0.3" }, { "floating_hole_bridges", "1" } }, "35%");
+            // No bridge layers in it either: every layer of the cone as with the option off.
+            const LayerOutlines off = slice_outlines(mesh, { { "layer_height", "0.3" } }, "0");
+            const LayerOutlines on  = slice_outlines(mesh, { { "layer_height", "0.3" }, { "floating_hole_bridges", "1" } }, "0");
+            REQUIRE(off.size() == on.size());
+            for (size_t i = 0; i < off.size(); ++ i)
+                CHECK(square_mm(xor_ex(off[i].second, on[i].second)) < 0.01);
+        }
+    }
+    SECTION("countersink, thin layers, hole size compensation") {
+        // One uneven step among equal ones made a dome.
+        for (const double top : { 2., 1.155 }) {
+            INFO("cone 2 mm wide, " << top << " mm high");
+            TriangleMesh block(its_make_cube(16., 16., 8.));
+            const auto cone = [](double radius, double height) {
+                TriangleMesh mesh(its_make_cone(radius, height, 2. * PI / 63.9));
+                mesh.translate(8.f, 8.f, 0.f);
+                return mesh;
+            };
+            // From radius 4 at the bottom to the 4 mm hole.
+            MeshBoolean::cgal::minus(block, cone(4., 2. * top));
+            TriangleMesh hole(its_make_cylinder(2., 10., 2. * PI / 63.9));
+            hole.translate(8.f, 8.f, -1.f);
+            MeshBoolean::cgal::minus(block, hole);
+            check_not_cut(block, { { "layer_height", "0.1" }, { "hole_size_compensation", "0.1" } }, "35%");
+        }
+    }
+}
+
+TEST_CASE("Overhangs cut: a hole rising by 3 or 5 degrees closes where the model does", "[OverhangsCut][OverhangsCutTilted]") {
+    // Sweep of 2026-12-28: the model closes over such a hole a bit further along in every layer. The bridges over the closed part were
+    // diagonal, with a triangular pocket left open behind them (3 mm), or missing until the whole hole had closed (16 mm, blind).
+    const auto check = [](const TriangleMesh &mesh) {
+        const LayerOutlines model = slice_outlines(mesh, {}, "0"), cut = slice_outlines(mesh, {}, "0.1");
+        REQUIRE(model.size() == cut.size());
+        const BoundingBox box = get_extents(model.front().second);
+        size_t cut_layers = 0;
+        for (size_t i = 0; i < model.size(); ++ i) {
+            INFO("z " << model[i].first);
+            const ExPolygons away = cut_away(model[i].second, cut[i].second);
+            cut_layers += ! away.empty();
+            // The opening of the model (in its outline or enclosed) along the hole, X: nothing is open more than two lines away from it,
+            // but for the drill point behind it.
+            const ExPolygons open = opening_ex(diff_ex({ ExPolygon(box.polygon()) }, model[i].second), float(scale_(0.03)));
+            const BoundingBox opening = get_extents(open);
+            // Not lopsided: the hole is in the middle of the block, as much is cut on both of its sides.
+            const Polygons half = { BoundingBox(box.min, Point(box.max.x(), box.center().y())).polygon() };
+            CHECK(std::abs(square_mm(intersection_ex(away, half)) - square_mm(diff_ex(away, half))) < 0.3 + 0.05 * square_mm(away));
+            for (const ExPolygon &piece : away) {
+                const BoundingBox b = get_extents(piece);
+                CHECK(! open.empty());
+                if (! open.empty()) {
+                    CHECK(b.min.x() > opening.min.x() - scale_(1.));
+                    CHECK(b.max.x() < opening.max.x() + scale_(4.));
+                }
+            }
+        }
+        CHECK(cut_layers > 3);
+    };
+    SECTION("3 mm, 3 degrees, through") { check(block_with_hole({ 20., 11., 12. }, 3., 3., 0., false, 4.)); }
+    SECTION("2 mm, 5 degrees, through") { check(block_with_hole({ 14., 10., 10. }, 2., 5., 0., false, 4.)); }
+    SECTION("16 mm, 5 degrees, blind with a drill point") { check(block_with_hole({ 45., 28., 28. }, 16., 5., 32., true, 10.)); }
+}

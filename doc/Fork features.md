@@ -2043,16 +2043,30 @@ them the layer is left as sliced):
   a block tilted 20 degrees): the cut gave ragged hole ends with broken overhang perimeter pieces, slivers printed as
   small loops beside the hole and a pocket over its top closed by a 3 mm bridge; now its layers are as sliced. The
   layer where a slanted hole's mouth in a vertical face closes over can still be trimmed a little (its two horns face
-  each other like an arch: 0.4 mm2 in the test). This also left a debossed letter B on the user's
+  each other like an arch: 0.4 mm2 in the test; no longer, see the next point). This also left a debossed letter B on the user's
   `CenterSupport_A_B` as sliced (its curves were cut on two layers before).
+  **One decision per hole, by its ceiling** (2026-12-28, `Stuff/README.txt`, a sweep over 7 projects): with a small slope the
+  fronts of a slanted hole reach down its sides, which do face across it, so holes at 20 and 45 degrees and a duct at 75 degrees
+  were cut on some layers. The pieces are now linked from layer to layer to one hole, and `overhangs_cut_level_direction()`
+  measures the height of the ceiling in a grid over the whole opening. A horizontal hole has a direction in which the
+  ceiling stays level (at most 15 %, 8.5 degrees, plus one layer) on 3/4 of the area, and closes from both sides across it. The
+  step from a counterbore to its hole isn't compared. No such direction: the hole is as sliced on all layers.
+  **Bridged across** (2026-12-28): a hole tilted by 3 or 5 degrees closes a bit further along its length in every layer. That
+  part is bridged straight across, in the direction measured above, with the rests up to three lines wide at its ends, and the last bit,
+  supported all around, is bridged whole. Before, the bridge detector took a diagonal direction and left pockets, and the hole
+  closed layers later than the model. With a bridge max length, that length still applies.
   **Closing from both sides** (2026-12-24, torture tests): the material on the other side must come closer too, by a quarter
   of the slope or more in this layer. An arm leaning towards a wall closes over the gap by itself as it rises, so it was taken
   for an arch and cut back to a stump (60 degrees), or got a steeper underside (45 degrees); on the user's CaliLantern the
   outer edges that lean outwards were up to 0.6 mm short at Z 11-17. Now as sliced. Two arms leaning towards each other are
   an arch. Test: "an arm leaning towards a wall is not an arch".
 - a dome: an enclosed hole of the layer below that the layer narrows all around (3/4 of its edge or more), in a run of
-  narrowing layers whose steps grow (largest at least 1.5 x the median, the last step of a run of 3 or more left out).
-  A countersink narrows by the same step every layer (a cone), a counterbore or a blind pocket in one step: not domes.
+  narrowing layers whose steps grow (`overhangs_cut_dome()`, the last step of a run of 3 or more left out): the upper half of
+  the run narrows the radius at least 1.5 x as much as the lower half, and less than 60 % of the narrowing is made in steps
+  within 30 % of each other. A countersink or a drill point narrows by the same step every layer (a cone), a counterbore or a
+  blind pocket in one step: not domes. Until 2026-12-28 the largest step only had to be 1.5 x the median: a single
+  odd step, from the hole size compensation or the layer a cone starts in, made a dome of it. Also not a dome: a hole that
+  already narrowed below the run or whose middle moves (the top end of a slanted hole), or one under 2 mm wide.
 - where the cut is still behind the model below (it catches up by the slope after the hole's top), with the whole
   unsupported pieces of the layer touching that strip (the top of a hole the cut hasn't closed yet, its middle too).
 Before 2026-11-16 every overhang was cut, as in SuperSlicer: the user's `Raiser.stl` (a box hanging off a wall with a 45
@@ -2138,7 +2152,11 @@ also drives the normal bridges, so it is left unchanged); SuperSlicer's bridge m
 values are converted to -1 (G-code settings import, `Stuff/Scripts/Convert SuperSlicer/convert_ss_bundle.py`); the user's SuperSlicer profile has
 the defaults (0, disabled, 2).
 
-**How to test.** `fff_print_tests "[OverhangsCut]"` (`[OverhangsCutCorners]`: the top of a counterbore along Y open on the face, with a
+A hole of about a micron, left by the hole size compensation, crashed the cut before 2026-12-28 (growing it gives nothing).
+
+**How to test.** `fff_print_tests "[OverhangsCut]"` (new 2026-12-28, with shapes made in the test: `[OverhangsCutTinyHole]` the crash,
+`[OverhangsCutSlanted]` slanted holes as sliced, `[OverhangsCutCones]` drill points and countersinks as sliced, `[OverhangsCutTilted]`
+holes tilted a little: closed where the model closes, cut the same on both sides. `[OverhangsCutCorners]`: the top of a counterbore along Y open on the face, with a
 flared mouth: from 12.5 mm up no layer of the cut reaches more than the growth past the layer below, and the hole closes over the
 middle; failed before 2026-12-27 with 1.35 mm2 of bridge across the corners. `[OverhangsCutClosing]`, same model: from the layer the hole
 closes, the cut leaves nothing open that the model has; failed before 2026-12-28 from that layer on; also: an object that slices to nothing gets PrusaSlicer's "No layers were detected", it crashed the cut before 2026-11-05, see below): `tests/data/wall_round_hole.obj` (30 x 10 x 30 mm wall, 12 mm hole):
@@ -2201,7 +2219,8 @@ shows the layers for M3 / M5 / M8 / 20 mm holes and N = 2 / 3 / 4 / 6, with the 
   the void can have any shape. Needed: the void is a hole of the layer below with the hole inside it and at least an
   external perimeter width of material around it, one hole in the void, nothing inside the hole or the void, the ceiling
   closed around the hole, and the same hole on the next layer (the steps of a countersink printed from below narrow on
-  every layer: a slope, not a floating hole). The upper part of a stepped pocket (an 8 mm pocket over a 12 mm one) is
+  every layer: a slope, not a floating hole; also when the next step is at least half as wide as this one, which a cone on
+  thick layers needs, 2026-12-28: the drill point of a blind hole got bridge layers at 0.3 mm). The upper part of a stepped pocket (an 8 mm pocket over a 12 mm one) is
   one: it floats over the void for the layers it goes up. The layers go on while the layer above still has the same hole (same place, area within 10 %)
   and closes the void; a hole that ends earlier gets fewer layers. Two holes over one void, or a hole partly over open air
   (a ledge), are left as they are: the bridges need material at both ends.

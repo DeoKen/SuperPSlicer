@@ -8,7 +8,10 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <map>
 #include <memory>
+#include <numeric>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -650,15 +653,20 @@ Vec2d overhangs_cut_inward_normal(const ExPolygon &area, const Point &pt)
     return sum.norm() > 0 ? Vec2d(sum.normalized()) : sum;
 }
 
-ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons &lower, const ExPolygons &material, const ExPolygons *upper, coord_t spacing, double max_length)
+ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons &lower, const ExPolygons &material, const ExPolygons *upper, coord_t spacing, double max_length, const double *across = nullptr)
 {
-    if (overhangs_cut_around_closing_hole(area, upper, spacing))
-        return {};
     const ExPolygon &span = area;
-    BridgeDetector detector(span, lower, spacing);
-    if (! detector.detect_angle())
-        return {};
-    const double     angle   = detector.angle;
+    double angle;
+    if (across != nullptr)
+        angle = *across;
+    else {
+        if (overhangs_cut_around_closing_hole(area, upper, spacing))
+            return {};
+        BridgeDetector detector(span, lower, spacing);
+        if (! detector.detect_angle())
+            return {};
+        angle = detector.angle;
+    }
     const Polygons   grown   = offset(span, float(spacing));
     const ExPolygons anchors = intersection_ex(grown, lower);
     if (anchors.empty())
@@ -743,6 +751,15 @@ ExPolygons overhangs_cut_bridge_coverage(const ExPolygon &area, const ExPolygons
     // degree slope for 8 more layers, lopsided, the same at the open ends of every horizontal hole).
     if (Slic3r::area(intersection(covered, area_polys)) >= 0.5 * span.area())
         return ExPolygons{ area };
+    // Across a hole: with the narrow rests at its ends, along the open face and the end wall, up to three lines wide.
+    if (across != nullptr) {
+        ExPolygons out = intersection_ex(covered, area_polys);
+        const Polygons near_covered = offset(covered, float(scale_(0.01)));
+        for (const ExPolygon &rest : diff_ex(ExPolygons{ area }, covered, ApplySafetyOffset::Yes))
+            if (get_extents_rotated(rest, - angle).size().y() <= 3 * spacing && ! intersection(to_polygons(rest), near_covered).empty())
+                out.push_back(rest);
+        return union_safety_offset_ex(out);
+    }
     // Up to the tangents of the holes of the layer along the lines: where the lines fall left up to a line width between
     // the last line and the hole, so the hole printed on the bridges (a screw hole on the square of a counterbore ceiling)
     // had its perimeter over the edge of the bridged area or past it, randomly overhang. Straight, across the area (grown
@@ -847,6 +864,164 @@ void overhangs_cut_canonical(ExPolygons &expolygons)
     });
 }
 
+struct OverhangsCutZone
+{
+    ExPolygons area;
+    // The horizontal holes and arches of the layer, and the direction across each of them.
+    struct Hole { ExPolygons area; double across; };
+    std::vector<Hole> holes;
+};
+
+// True if a hole that narrows by these steps from layer to layer is a dome: its steps grow, and not most of the narrowing is made in
+// equal steps. A cone (countersink, drill point) narrows by the same step on every layer but for a few: the layer it starts in, and
+// uneven ones that come from the hole size compensation.
+bool overhangs_cut_dome(std::vector<double> steps)
+{
+    if (steps.size() < 2)
+        return false;
+    const size_t half  = steps.size() / 2;
+    const double lower = std::accumulate(steps.begin(), steps.begin() + half, 0.);
+    const double upper = std::accumulate(steps.end() - half, steps.end(), 0.);
+    if (upper < 1.5 * lower)
+        return false;
+    std::sort(steps.begin(), steps.end());
+    const double total = std::accumulate(steps.begin(), steps.end(), 0.);
+    // The largest part of the narrowing made in steps within 30 % of each other: 0.65 and more for cones, under 0.5 for domes.
+    double equal = 0;
+    for (size_t i = 0; i < steps.size(); ++ i) {
+        double sum = 0;
+        for (size_t j = i; j < steps.size() && steps[j] <= 1.3 * steps[i]; ++ j)
+            sum += steps[j];
+        equal = std::max(equal, sum);
+    }
+    return equal < 0.6 * total;
+}
+
+// The direction along a horizontal hole or an arch (an angle): the one in which its ceiling stays level, over 3/4 of its area or more,
+// while it closes from both sides across it. None for a slanted hole (rising by more than 15 %, 8.5 degrees), for shapes that close from
+// all sides and for a slope that leans over from one side (the flat end of a slanted hole). `opening`: the hole on layer `first`, the
+// lowest one the cut may act on. Part of it can be a mouth that widens or a drill point, and a counterbore can be lower than its hole.
+std::optional<double> overhangs_cut_level_direction(const std::vector<ExPolygons> &model, const std::vector<double> &print_z, const ExPolygons &opening, size_t first)
+{
+    if (opening.empty())
+        return {};
+    // Height of the ceiling in a grid of about 4000 points over the hole: of the lowest layer that closes there, negative where the
+    // hole isn't or stays open (or not over the part).
+    const BoundingBox bbox = get_extents(opening);
+    const double      cell = std::max(scale_(0.1), std::sqrt(Slic3r::area(opening) / 4000.));
+    const int         cols = int(bbox.size().x() / cell) + 1, rows = int(bbox.size().y() / cell) + 1;
+    std::vector<double> ceilings(size_t(cols) * rows, -1.);
+    std::vector<std::pair<size_t, Point>> open;
+    for (int row = 0; row < rows; ++ row)
+        for (int col = 0; col < cols; ++ col)
+            if (const Point pt = bbox.min + Point(coord_t((col + 0.5) * cell), coord_t((row + 0.5) * cell)); expolygons_contain(opening, pt))
+                open.emplace_back(size_t(row) * cols + col, pt);
+    // Up to the layer that closes it, at most as high as it is long.
+    BoundingBox  around = bbox;
+    around.offset(scaled<coord_t>(1.));
+    const double max_z        = print_z[first] + unscale<double>(std::max(bbox.size().x(), bbox.size().y()));
+    double       layer_height = 0;
+    for (size_t i = first + 1; i < model.size() && print_z[i] <= max_z && ! open.empty(); ++ i) {
+        const Polygons layer = ClipperUtils::clip_clipper_polygons_with_subject_bbox(model[i], around);
+        const size_t   before = open.size();
+        open.erase(std::remove_if(open.begin(), open.end(), [&](const std::pair<size_t, Point> &point) {
+            bool closed = false;
+            for (const Polygon &polygon : layer)
+                closed ^= polygon.contains(point.second);
+            if (closed)
+                ceilings[point.first] = print_z[i];
+            return closed;
+        }), open.end());
+        if (open.size() < before)
+            layer_height = std::max(layer_height, print_z[i] - print_z[i - 1]);
+    }
+    const auto ceiling = [&](const Point &pt) {
+        const int col = int(std::floor((pt.x() - bbox.min.x()) / cell)), row = int(std::floor((pt.y() - bbox.min.y()) / cell));
+        return col < 0 || row < 0 || col >= cols || row >= rows ? -1. : ceilings[size_t(row) * cols + col];
+    };
+    // About 400 of these points to compare.
+    std::vector<std::pair<Point, double>> samples;
+    const int every = std::max(1, int(std::sqrt(double(std::count_if(ceilings.begin(), ceilings.end(), [](double z) { return z >= 0; })) / 400.)));
+    for (int row = every / 2; row < rows; row += every)
+        for (int col = every / 2; col < cols; col += every)
+            if (const double z = ceilings[size_t(row) * cols + col]; z >= 0)
+                samples.emplace_back(bbox.min + Point(coord_t((col + 0.5) * cell), coord_t((row + 0.5) * cell)), z);
+    if (samples.empty())
+        return {};
+    const auto extent = [&samples](const Vec2d &dir) {
+        double low = std::numeric_limits<double>::max(), high = std::numeric_limits<double>::lowest();
+        for (const auto &sample : samples) {
+            const double t = sample.first.cast<double>().dot(dir);
+            low  = std::min(low, t);
+            high = std::max(high, t);
+        }
+        return unscale<double>(high - low);
+    };
+    // Whether the ceiling is at another height because of one step of 3 layers or more between two points, level but for it (within the
+    // tolerance): from a counterbore to its hole. A steep slope is many such steps.
+    const auto one_step = [&](const Point &from, const Point &to, double tolerance) {
+        const Vec2d  way     = (to - from).cast<double>();
+        const int    count   = std::max(1, int(std::ceil(way.norm() / cell)));
+        double       last    = ceiling(from);
+        double       largest = 0;
+        for (int i = 1; i <= count; ++ i) {
+            const double z = ceiling(from + Point((way * (double(i) / count)).cast<coord_t>()));
+            if (z >= 0 && last >= 0 && std::abs(z - last) > std::abs(largest))
+                largest = z - last;
+            last = z;
+        }
+        return std::abs(largest) >= 3. * layer_height - EPSILON && std::abs(ceiling(to) - ceiling(from) - largest) <= tolerance;
+    };
+    // Part of the points with a ceiling as high 15 layer heights further on, to both sides (less in a short hole): far enough to tell a
+    // slope of 15 % from the steps of the layers. Points beyond such a step aren't compared.
+    const auto level = [&](double angle) {
+        const Vec2d  dir(std::cos(angle), std::sin(angle));
+        const double distance  = std::min(15. * layer_height, 0.5 * extent(dir));
+        const Point  away((dir * scale_(distance)).cast<coord_t>());
+        const double tolerance = 0.15 * distance + layer_height + EPSILON;
+        size_t count = 0, same = 0;
+        for (const auto &sample : samples)
+            for (const Point &pt : { Point(sample.first + away), Point(sample.first - away) })
+                if (const double z = ceiling(pt); z >= 0) {
+                    const bool is_level = std::abs(z - sample.second) <= tolerance;
+                    if (is_level || ! one_step(sample.first, pt, tolerance)) {
+                        ++ count;
+                        same += is_level;
+                    }
+                }
+        // (Slanting across a narrow hole hardly any point is still over it.)
+        return 3 * count < samples.size() ? 0. : double(same) / double(count);
+    };
+    double best = 0, best_angle = 0;
+    for (int i = 0; i < 24; ++ i)
+        if (const double l = level(i * PI / 24.); l > best + EPSILON) {
+            best       = l;
+            best_angle = i * PI / 24.;
+        }
+    if (best < 0.75)
+        return {};
+    // The middle of the directions about as good.
+    const double degree = PI / 180.;
+    int before = 0, after = 0;
+    while (before < 45 && level(best_angle - (before + 1) * degree) > 0.95 * best)
+        ++ before;
+    while (after < 45 && level(best_angle + (after + 1) * degree) > 0.95 * best)
+        ++ after;
+    const double along = best_angle + 0.5 * (after - before) * degree;
+    // Across it, the ceiling rises on one side and falls on the other.
+    const Vec2d across(- std::sin(along), std::cos(along));
+    const Point aside((across * scale_(0.25 * extent(across))).cast<coord_t>());
+    size_t rising = 0, falling = 0;
+    for (const auto &sample : samples)
+        if (const double z = ceiling(sample.first + aside); z >= 0) {
+            rising  += z > sample.second + EPSILON;
+            falling += z < sample.second - EPSILON;
+        }
+    if (4 * std::min(rising, falling) < std::max(rising, falling))
+        return {};
+    return along;
+}
+
 // Where the cut may act (user, 2026-11-16: "overhangs max slope should only apply to holes"; a 45 degree chamfer under a box
 // hanging off a wall was cut, it is a regular overhang). Decided on the model's own slices (`model`, all layers as sliced),
 // per layer the area (a little grown) where the layer may be cut:
@@ -854,15 +1029,15 @@ void overhangs_cut_canonical(ExPolygons &expolygons)
 //   empty space it grows into, is a gap of the layer narrower than 2 r (filled by a closing of radius r, r 1..32 mm) that the model closes over
 //   within 2 r + 1 mm of height (the gap at least 95 % material in one of the layers above): the gap and the overhang;
 // - domes: an enclosed hole of the layer below that the layer narrows all around (3/4 of its edge or more) and that
-//   narrows faster and faster up its run of narrowing layers (largest step at least 1.5 x the median; the last step of a
-//   run of 3 or more, which only reaches the hole above, left out): the hole. A countersink (constant step, a cone) and a
+//   narrows faster and faster up its run of narrowing layers (overhangs_cut_dome(); the last step of a run of 3 or
+//   more, which only reaches the hole above, left out): the hole. A countersink (constant step, a cone) and a
 //   counterbore (one step) are not domes.
-// Everything else (chamfers, ledges, flared columns, fillets, slots that stay open) is printed as sliced.
-std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &model, const std::vector<double> &print_z,
+// Everything else (slanted holes, chamfers, ledges, flared columns, fillets, slots that stay open) is printed as sliced.
+std::vector<OverhangsCutZone> overhangs_cut_hole_zones(const std::vector<ExPolygons> &model, const std::vector<double> &print_z,
     coord_t enlargement, coord_t nozzle, const std::function<void()> &throw_if_canceled)
 {
     const size_t n = model.size();
-    std::vector<ExPolygons> zones(n);
+    std::vector<OverhangsCutZone> zones(n);
     if (n < 2)
         return zones;
     const double tiny_area = scale_(0.1) * scale_(0.1);
@@ -926,19 +1101,29 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
                     lk = size_t(holes[li][lk].next);
                     ++ li;
                 }
+                // The bottom of a dome is a straight wall. Below the top end of a slanted hole, which can close from all sides too, it
+                // narrows already, from one side.
+                if (i > 0 && std::any_of(holes[i - 1].begin(), holes[i - 1].end(), [k](const Hole &below) { return below.next == int(k) && below.step > scale_(0.02); }))
+                    continue;
+                // Too small to matter, like the last bit of a thin slanted hole.
+                if (holes[i][k].area < PI * scale_(1.) * scale_(1.))
+                    continue;
+                // Steps of the radius (of the circle with the area of the hole).
                 std::vector<double> steps;
                 for (size_t r = 0; r < run.size(); ++ r)
-                    if (r + 1 < run.size() || run.size() < 3)
-                        steps.push_back(holes[run[r].first][run[r].second].step);
-                if (steps.size() < 2)
+                    if (r + 1 < run.size() || run.size() < 3) {
+                        const Hole  &hole = holes[run[r].first][run[r].second];
+                        const double next = hole.next < 0 ? 0. : holes[run[r].first + 1][hole.next].area;
+                        steps.push_back(std::sqrt(hole.area / PI) - std::sqrt(next / PI));
+                    }
+                if (! overhangs_cut_dome(std::move(steps)))
                     continue;
-                std::vector<double> sorted = steps;
-                std::sort(sorted.begin(), sorted.end());
-                const double median = sorted.size() % 2 ? sorted[sorted.size() / 2] : 0.5 * (sorted[sorted.size() / 2 - 1] + sorted[sorted.size() / 2]);
-                if (sorted.back() < 1.5 * median)
+                // A dome closes over its middle, the end of a slanted hole moves along it.
+                const Polygon &bottom = holes[run.front().first][run.front().second].poly, &top = holes[run.back().first][run.back().second].poly;
+                if ((top.centroid() - bottom.centroid()).cast<double>().norm() > 0.25 * std::sqrt(bottom.area() / PI))
                     continue;
                 for (const auto &[li, lk] : run)
-                    append(zones[li + 1], offset_ex(ExPolygon(holes[li][lk].poly), float(nozzle)));
+                    append(zones[li + 1].area, offset_ex(ExPolygon(holes[li][lk].poly), float(nozzle)));
             }
     }
 
@@ -948,6 +1133,11 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
     // length or more: a hole; the overhang and the lines across the gap are the zone. (A closing of the layer's outline
     // leaked out of the open ends of a tunnel and never closed: the lower half of arches wasn't cut.)
     const coord_t max_gap = scaled<coord_t>(64.);
+    // The pieces of the holes, linked from layer to layer: whether a hole is slanted, and its direction, are found once for all of
+    // its layers. With a small slope the fronts reach far down the sides of a slanted hole and most of them face across it, and near its
+    // end only a bit of it is left, about level.
+    struct Piece { size_t layer; ExPolygons area; BoundingBox bbox; bool accepted; size_t hole; };
+    std::vector<Piece> found;
     for (size_t i = 1; i < n; ++ i) {
         throw_if_canceled();
         const Polygons   lower_grown = offset(model[i - 1], float(enlargement + scale_(0.01)));
@@ -1030,15 +1220,48 @@ std::vector<ExPolygons> overhangs_cut_hole_zones(const std::vector<ExPolygons> &
                 const double large = 0.5 * trace + root, small = 0.5 * trace - root;
                 slanted = large > 0 && small > 0.1 * large;
             }
-            if (! slanted && front_length > 0 && closing_length >= 0.5 * front_length && closing_length >= scale_(1.)) {
-                append(zones[i], offset_ex(piece, float(nozzle)));
-                append(zones[i], union_ex(across));
-            }
+            if (closing_length <= 0)
+                continue;
+            ExPolygons area = offset_ex(piece, float(nozzle));
+            append(area, union_ex(across));
+            area = union_ex(area);
+            const BoundingBox bbox = get_extents(area);
+            found.push_back({ i, std::move(area), bbox,
+                ! slanted && closing_length >= 0.5 * front_length && closing_length >= scale_(1.), found.size() });
         }
     }
-    for (ExPolygons &zone : zones)
-        if (! zone.empty())
-            zone = union_ex(zone);
+    const auto hole_of = [&found](size_t k) { while (found[k].hole != k) k = found[k].hole; return k; };
+    for (size_t k = 0; k < found.size(); ++ k)
+        for (size_t below = k; below -- > 0 && found[below].layer + 2 >= found[k].layer; )
+            if (found[below].layer < found[k].layer && hole_of(below) != hole_of(k) && found[below].bbox.overlap(found[k].bbox) &&
+                ! intersection_ex(found[below].area, found[k].area).empty())
+                found[hole_of(k)].hole = hole_of(below);
+    std::map<size_t, std::vector<size_t>> found_holes;
+    for (size_t k = 0; k < found.size(); ++ k)
+        found_holes[hole_of(k)].push_back(k);
+    for (const auto &[first, pieces] : found_holes) {
+        throw_if_canceled();
+        if (std::none_of(pieces.begin(), pieces.end(), [&found](size_t k) { return found[k].accepted; }))
+            continue;
+        ExPolygons area;
+        size_t     bottom = n;
+        for (const size_t k : pieces) {
+            append(area, found[k].area);
+            bottom = std::min(bottom, found[k].layer);
+        }
+        // The hole on the layer below its lowest piece, that one is overhang already.
+        const std::optional<double> along = overhangs_cut_level_direction(model, print_z, diff_ex(union_ex(area), model[bottom - 1]), bottom - 1);
+        if (! along)
+            continue;
+        for (const size_t k : pieces)
+            if (found[k].accepted) {
+                append(zones[found[k].layer].area, found[k].area);
+                zones[found[k].layer].holes.push_back({ std::move(found[k].area), *along + 0.5 * PI });
+            }
+    }
+    for (OverhangsCutZone &zone : zones)
+        if (! zone.area.empty())
+            zone.area = union_ex(zone.area);
     return zones;
 }
 
@@ -1072,7 +1295,9 @@ bool PrintObject::apply_overhangs_cut()
         return false;
 
     // Where the cut may act: holes only (overhangs_cut_hole_zones()), from the model's own slices.
-    std::vector<ExPolygons> hole_zones;
+    std::vector<OverhangsCutZone> hole_zones;
+    // The horizontal holes of the layer below that the cut hasn't closed yet, with the ones of this layer.
+    std::vector<OverhangsCutZone::Hole> holes;
     {
         coord_t max_enlargement = 0;
         for (size_t region_id = 0; region_id < this->num_printing_regions(); ++ region_id)
@@ -1100,7 +1325,24 @@ bool PrintObject::apply_overhangs_cut()
         // Where the cut removed material of the layer below.
         const Polygons lower_cut_away = diff(lower_uncut, lower_layer->lslices);
         // The holes of this layer, and where the cut is still behind the model below (it catches up by the slope).
-        Polygons zone = to_polygons(hole_zones[layer_id]);
+        Polygons zone = to_polygons(hole_zones[layer_id].area);
+        {
+            // A hole found on both layers: one with both areas, the piece found on this one is often the last bit of it only.
+            std::vector<OverhangsCutZone::Hole> now = hole_zones[layer_id].holes;
+            for (OverhangsCutZone::Hole &below : holes) {
+                if (intersection(lower_cut_away, to_polygons(below.area)).empty())
+                    continue;
+                bool found = false;
+                for (OverhangsCutZone::Hole &hole : now)
+                    if (! intersection_ex(hole.area, below.area).empty()) {
+                        hole.area = union_ex(hole.area, below.area);
+                        found     = true;
+                    }
+                if (! found)
+                    now.push_back(std::move(below));
+            }
+            holes = std::move(now);
+        }
         if (! lower_cut_away.empty()) {
             // Without the slivers of rounding where the layer below was left as sliced; with the whole unsupported pieces
             // of this layer touching it (the top of a hole the cut hasn't closed yet: its middle too).
@@ -1150,7 +1392,11 @@ bool PrintObject::apply_overhangs_cut()
                         for (const Polygon &hole : island.holes) {
                             Polygon inside = hole;
                             inside.make_counter_clockwise();
-                            ExPolygon around(offset(inside, float(spacing)).front());
+                            // A hole of a few microns (the hole size compensation leaves some) can vanish when it is grown.
+                            const Polygons outside = offset(inside, float(spacing));
+                            if (outside.empty())
+                                continue;
+                            ExPolygon around(outside.front());
                             around.holes.push_back(hole);
                             if (overhangs_cut_around_closing_hole(around, upper_slices, spacing))
                                 continue;
@@ -1213,7 +1459,17 @@ bool PrintObject::apply_overhangs_cut()
                     for (const ExPolygon &expoly : unsupported) {
                         if (! flat_faces.empty() && diff_ex(ExPolygons{ expoly }, flat_faces).empty())
                             continue;
-                        if (overhangs_cut_around_closing_hole(expoly, upper_slices, spacing))
+                        const bool in_hole = std::any_of(holes.begin(), holes.end(),
+                            [&expoly](const OverhangsCutZone::Hole &hole) { return Slic3r::area(intersection_ex(ExPolygons{ expoly }, hole.area)) > 0.5 * expoly.area(); });
+                        // The model closes the last of a hole that rises a little to its end: supported all around, bridged whole.
+                        // (Touching the hole is enough: its drill point isn't in the area of the pieces that were found.)
+                        const bool at_hole = in_hole || std::any_of(holes.begin(), holes.end(),
+                            [&expoly](const OverhangsCutZone::Hole &hole) { return ! intersection_ex(ExPolygons{ expoly }, hole.area).empty(); });
+                        if (at_hole && max_bridge == 0. && diff_pl(to_polylines(expoly), offset(lower_layer->lslices, float(scale_(0.02)))).empty()) {
+                            bridged_area.push_back(expoly);
+                            continue;
+                        }
+                        if (! in_hole && overhangs_cut_around_closing_hole(expoly, upper_slices, spacing))
                             continue;
                         if (! slope_rings.empty() && ! intersection(to_polygons(expoly), near_open_hole).empty() &&
                             diff_ex(ExPolygons{ expoly }, union_ex(slope_rings)).empty())
@@ -1229,8 +1485,18 @@ bool PrintObject::apply_overhangs_cut()
                         // Small overhangs (thinner than a nozzle) can't be bridges.
                         const ExPolygons wide = intersection_ex(ExPolygons{ expoly },
                             offset2_ex(ExPolygons{ expoly }, -float(max_nozzle / 2), float(max_nozzle), ClipperLib::jtMiter, 5.));
-                        for (const ExPolygon &to_bridge : wide)
-                            append(bridged_area, overhangs_cut_bridge_coverage(to_bridge, lower_layer->lslices, layer->lslices, upper_slices, spacing, max_bridge));
+                        for (const ExPolygon &to_bridge : wide) {
+                            // Along a hole that isn't quite horizontal the model closes a bit further in every layer: bridged
+                            // straight across as far as it is closed. The detector's direction, for the whole piece with the
+                            // strips the cut still owes beside the opening, was diagonal.
+                            ExPolygons bridge;
+                            for (const OverhangsCutZone::Hole &hole : holes)
+                                if (Slic3r::area(intersection_ex(ExPolygons{ to_bridge }, hole.area)) > 0.5 * to_bridge.area())
+                                    append(bridge, overhangs_cut_bridge_coverage(to_bridge, lower_layer->lslices, layer->lslices, upper_slices, spacing, max_bridge, &hole.across));
+                            if (bridge.empty())
+                                bridge = overhangs_cut_bridge_coverage(to_bridge, lower_layer->lslices, layer->lslices, upper_slices, spacing, max_bridge);
+                            append(bridged_area, std::move(bridge));
+                        }
                     }
                     bridged_area = union_ex(bridged_area);
                 }
@@ -1455,9 +1721,21 @@ void PrintObject::apply_floating_hole_bridges(bool after_cut, FloatingHoleWarnin
                 for (const ExPolygon &i : lower->lslices)
                     if (void_area.contains(i.contour.points.front()))
                         other = true;
-                // The hole goes on up unchanged (a countersink printed from below narrows on every layer: a slope).
+                // The hole goes on up unchanged (a countersink printed from below narrows on every layer: a slope). On thick layers
+                // a step of a wide cone is within the tolerance of floating_hole_continues(): the next step at least half as
+                // wide as this one is a slope too.
+                const auto narrows_on = [&]() {
+                    const double gap = (void_area.area() - hole.area()) / (void_area.length() + hole.length());
+                    for (const ExPolygon &i : m_layers[layer_id + 1]->lslices)
+                        for (const Polygon &h : i.holes)
+                            if (hole.contains(h.points.front()) &&
+                                (hole.area() - std::abs(h.area())) / (hole.length() + h.length()) >= 0.5 * gap)
+                                return true;
+                    return false;
+                };
                 if (other || holes_in_void != 1 || ! floating_hole_continues(layer->lslices, void_area, hole) ||
-                    layer_id + 1 >= m_layers.size() || ! floating_hole_continues(m_layers[layer_id + 1]->lslices, void_area, hole))
+                    layer_id + 1 >= m_layers.size() || ! floating_hole_continues(m_layers[layer_id + 1]->lslices, void_area, hole) ||
+                    narrows_on())
                     continue;
                 floating.push_back({ std::move(void_area), std::move(hole), layerm });
             }
