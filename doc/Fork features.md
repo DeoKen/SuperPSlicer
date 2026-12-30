@@ -1531,7 +1531,9 @@ values, print direction rotates the print).
 **What it does.** For the supports whose first layer touches the brim (every brim: brim types, paint-on brim of section
 23, brim per object): their whole first layer is printed as brim (straight lines with a loop around them), and the brim
 around the part stops at it, half a line away. The support stands on its own piece of brim, part of the brim. The
-supports that don't touch the brim keep their own first layer on the bed.
+supports that don't touch the brim keep their own first layer on the bed. The brim of another object stops at these
+supports too (fork fix, 2026-12-30: before, it was printed through them, e.g. two parts standing close together where a
+support of one stands in the brim of the other).
 
 Off (default, stock): the first layer of these supports is cut where it overlaps the brim (there the support starts on
 the brim, on its second layer) and the rest of it is printed as support (raft first layer density).
@@ -1546,15 +1548,18 @@ for support material and raft, per object too): off by default (stock output).
   support islands (base, contacts, interfaces) that intersect it are removed from the first layer and kept in
   `PrintObject::support_brim_pads()` (cleared at each support generation).
 - `make_brim()` (Brim.cpp): the pads of each instance, half a line wider, are taken out of the brim areas (outer, per
-  object, ears; the inner brim loops go around them), and printed last, whole, with the rectilinear ears' fill (a loop
-  and lines); a pad belongs to its object's brim with brim per object and counts in the first layer area (skirt). The
-  supports change invalidates the brim, as stock.
+  object, ears; the inner brim loops go around them). So are the supports that keep their first layer
+  (`own_brim_support_areas()`): the supports of an object are made without knowing the other objects, so only
+  `make_brim()` can see that they stand in another object's brim. The pads are printed last, whole, with the
+  rectilinear ears' fill (a loop and lines); a pad belongs to its object's brim with brim per object and counts in the
+  first layer area (skirt). The supports change invalidates the brim, as stock.
 
 **How to test.** `fff_print_tests "[BrimPaint]"` "Own brim under the support": a cube with a plate overhanging 10 mm
 next to it (brim 5 mm). On, with the outer brim or the brim painted all around: no support on the first layer, every
 line of the support's second layer lies on brim lines; without a brim the support keeps its first layer. Off: stock (the
-support's first layer kept past the brim). Manually: a part with supports next to it and a brim, Preview layer 1 with
-the option on and off.
+support's first layer kept past the brim). `"[BrimForeignSupport]"`: a support of an object without a brim standing in the
+brim of another object: no brim line on it, with the shared brim and with brim per object.
+Manually: a part with supports next to it and a brim, Preview layer 1 with the option on and off.
 
 ---
 

@@ -12,6 +12,7 @@
 
 #include "libslic3r/libslic3r.h"
 #include "libslic3r/BoundingBox.hpp"
+#include "libslic3r/ClipperUtils.hpp"
 #include "libslic3r/Config.hpp"
 #include "libslic3r/Format/3mf.hpp"
 #include "libslic3r/GCodeReader.hpp"
@@ -322,6 +323,55 @@ TEST_CASE("Own brim under the support", "[BrimPaint]") {
         CHECK(support_distance_to_brim(m) < 0.6);
     }
     CHECK(! slice_support_next_to_cube("outer_only", false).support_first.empty());
+}
+
+TEST_CASE("Own brim under the support: the brim of another object stops at the support", "[BrimPaint][BrimForeignSupport]") {
+    // The support of the first object (no brim) stands next to the second object, in its 5 mm brim.
+    indexed_triangle_set its   = its_make_cube(10., 10., 10.);
+    indexed_triangle_set plate = its_make_cube(20., 10., 2.);
+    for (Vec3f &v : plate.vertices)
+        v.z() += 10.f;
+    its_merge(its, std::move(plate));
+    // Length of the brim lines lying on the first layer of the support, and of all the brim.
+    auto brim_on_support = [&its](int own_brim, bool brim_per_object) {
+        DynamicPrintConfig config = brim_config("no_brim");
+        config.set_deserialize_strict({ { "support_material", 1 }, { "support_material_auto", 1 }, { "first_layer_height", 0.2 }, { "layer_height", 0.2 },
+                                        { "support_material_own_brim", own_brim }, { "brim_per_object", brim_per_object ? 1 : 0 } });
+        Print print;
+        Model model;
+        Test::init_print({ TriangleMesh(its), TriangleMesh(its_make_cube(10., 10., 10.)) }, print, model, config);
+        model.objects[1]->config.set_deserialize_strict("brim_type", "outer_only");
+        // Next to each other in X: the plate ends 4 mm before the second object (the first layer of the support is 3 mm wider).
+        const BoundingBoxf3 first  = model.objects[0]->instance_bounding_box(0);
+        const BoundingBoxf3 second = model.objects[1]->instance_bounding_box(0);
+        model.objects[1]->instances.front()->set_offset(model.objects[1]->instances.front()->get_offset() +
+            Vec3d(first.max.x() + 4. - second.min.x(), first.min.y() - second.min.y(), 0.));
+        print.apply(model, config);
+        const std::vector<Linef> moves = brim_moves(Test::gcode(print));
+        const PrintObject       *object = print.objects().front();
+        REQUIRE(! object->support_layers().empty());
+        REQUIRE(object->support_layers().front()->bottom_z() < EPSILON);
+        ExPolygons support = object->support_layers().front()->support_islands;
+        REQUIRE(! support.empty());
+        for (ExPolygon &island : support)
+            island.translate(object->instances().front().shift);
+        double on_support = 0., all = 0.;
+        for (const Linef &l : moves) {
+            const Polyline pl{ Point::new_scale(l.a.x(), l.a.y()), Point::new_scale(l.b.x(), l.b.y()) };
+            all += unscaled(pl.length());
+            for (const Polyline &piece : intersection_pl(Polylines{ pl }, support))
+                on_support += unscaled(piece.length());
+        }
+        return std::make_pair(on_support, all);
+    };
+    for (bool brim_per_object : { false, true }) {
+        INFO("brim per object " << brim_per_object);
+        const auto [on, on_all] = brim_on_support(1, brim_per_object);
+        CHECK(on < 0.1);
+        CHECK(on_all > 100.);
+    }
+    // Off: stock, the brim is printed over the support (the test shape is one where it matters).
+    CHECK(brim_on_support(0, false).first > 10.);
 }
 
 TEST_CASE("Paint-on brim: blocker in a hole removes the inner brim there", "[BrimPaint]") {

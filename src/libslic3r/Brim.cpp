@@ -854,6 +854,25 @@ static void make_inner_brim(const Print                   &print,
             ExtrusionFlow{ float(flow.mm3_per_mm()), float(flow.width()), float(print.skirt_first_layer_height()) } });
 }
 
+// Own brim under the supports (fork): the first layer of the supports of all instances, the brim lines go around it. Both the
+// pads printed as brim (supports touching the brim of their own object) and the supports keeping their first layer, which may
+// stand in the brim of another object: the supports of an object are made without knowing the other objects.
+static ExPolygons own_brim_support_areas(const Print &print)
+{
+    ExPolygons out;
+    for (const PrintObject *object : print.objects()) {
+        if (! object->config().support_material_own_brim)
+            continue;
+        ExPolygons areas = object->support_brim_pads();
+        if (! object->support_layers().empty())
+            if (const SupportLayer &layer = *object->support_layers().front(); layer.bottom_z() < EPSILON)
+                expolygons_append(areas, layer.support_islands);
+        for (const PrintInstance &instance : object->instances())
+            append_and_translate(out, areas, instance);
+    }
+    return out;
+}
+
 // Produce brim lines around those objects, that have the brim enabled.
 // Collect islands_area to be merged into the final 1st layer convex hull.
 ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cancel, Polygons &islands_area, BrimOwners &owners)
@@ -876,13 +895,8 @@ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cance
 
     // Own brim under the supports (fork): the first layer of the supports touching the brim (generate_raft_base()) is
     // printed as brim, made last (a loop filled with lines); the other brim lines stop at it (half a line away).
-    ExPolygons own_brim_pads;
-    for (const PrintObject *object : print.objects())
-        for (const PrintInstance &instance : object->instances())
-            for (ExPolygon pad : object->support_brim_pads()) {
-                pad.translate(instance.shift);
-                own_brim_pads.emplace_back(std::move(pad));
-            }
+    // The brim lines also stop at the supports that keep their first layer (in the brim of another object).
+    ExPolygons own_brim_pads = own_brim_support_areas(print);
     if (! own_brim_pads.empty()) {
         own_brim_pads    = offset_ex(own_brim_pads, 0.5f * float(flow.scaled_spacing()));
         islands_area_ex  = diff_ex(islands_area_ex, own_brim_pads);
