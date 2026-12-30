@@ -12,6 +12,7 @@
 #include <mutex>
 #include <cmath>
 #include <functional>
+#include <memory>
 #include <utility>
 #include <vector>
 #include <cassert>
@@ -811,21 +812,31 @@ static Polylines connect_brim_lines(Polylines &&polylines, const Polygons &brim_
     return std::move(polylines);
 }
 
+// The outer ring of the area, width wide. Zero width: the whole area.
+static ExPolygons brim_ring(const ExPolygons &area, const float width)
+{
+    return width > 0.f ? diff_ex(area, offset_ex(area, - width, ClipperLib::jtSquare)) : area;
+}
+
 static void make_inner_brim(const Print                   &print,
                             const ConstPrintObjectPtrs    &top_level_objects_with_brim,
                             const std::vector<ExPolygons> &bottom_layers_expolygons,
                             const std::vector<BrimPaintZones> &paint_zones,
-                            const ExPolygons              &own_brim_pads,
+                            const std::function<void(ExPolygons&, float)> &trim_area,
+                            ExPolygons                    &printed_area,
                             ExtrusionEntityCollection     &brim)
 {
     assert(print.objects().size() == bottom_layers_expolygons.size());
     const auto                       scaled_resolution = scaled<double>(print.config().gcode_resolution.value);
     Flow                             flow              = print.brim_flow();
     std::vector<InnerBrimExPolygons> inner_brims_ex    = inner_brim_area(print, top_level_objects_with_brim, bottom_layers_expolygons, paint_zones, float(flow.scaled_spacing()));
-    // Own brim under the supports (fork): the loops go around them.
-    if (! own_brim_pads.empty())
-        for (InnerBrimExPolygons &inner_brim_ex : inner_brims_ex)
-            inner_brim_ex.brim_area = diff_ex(inner_brim_ex.brim_area, own_brim_pads);
+    // Supports in the brim (fork): the loops go around those that keep their first layer. An innermost area is the whole hole,
+    // the loops only fill the brim width.
+    for (InnerBrimExPolygons &inner_brim_ex : inner_brims_ex) {
+        const float width = inner_brim_ex.type == InnerBrimType::INNERMOST ? scaled<float>(inner_brim_ex.brim_width) : 0.f;
+        trim_area(inner_brim_ex.brim_area, width);
+        append(printed_area, brim_ring(inner_brim_ex.brim_area, width));
+    }
     Polygons                         loops;
     // Collected per brim area, so that the order of the loops doesn't depend on the threads.
     std::vector<Polygons>            loops_by_area(inner_brims_ex.size());
@@ -854,6 +865,17 @@ static void make_inner_brim(const Print                   &print,
             ExtrusionFlow{ float(flow.mm3_per_mm()), float(flow.width()), float(print.skirt_first_layer_height()) } });
 }
 
+// Area of the first layer of the supports, object coordinates. Raft layers have no support_islands: the area covered by their
+// lines, the gaps between the lines closed.
+static ExPolygons support_first_layer_area(const SupportLayer &layer)
+{
+    if (! layer.support_islands.empty() || layer.support_fills.empty())
+        return layer.support_islands;
+    Polygons covered;
+    layer.support_fills.polygons_covered_by_spacing(covered, float(SCALED_EPSILON));
+    return closing_ex(covered, scaled<float>(2.));
+}
+
 // Own brim under the supports (fork): the first layer of the supports of all instances, the brim lines go around it. Both the
 // pads printed as brim (supports touching the brim of their own object) and the supports keeping their first layer, which may
 // stand in the brim of another object: the supports of an object are made without knowing the other objects.
@@ -866,11 +888,119 @@ static ExPolygons own_brim_support_areas(const Print &print)
         ExPolygons areas = object->support_brim_pads();
         if (! object->support_layers().empty())
             if (const SupportLayer &layer = *object->support_layers().front(); layer.bottom_z() < EPSILON)
-                expolygons_append(areas, layer.support_islands);
+                expolygons_append(areas, support_first_layer_area(layer));
         for (const PrintInstance &instance : object->instances())
             append_and_translate(out, areas, instance);
     }
     return out;
+}
+
+// The first layer of the supports of one object instance that may stand in the brim of another object (fork).
+struct SupportInBrim
+{
+    const PrintObject  *object;
+    const SupportLayer *layer;
+    Point               shift;
+    // Support islands in bed coordinates, without the zone of the object's own brim: there generate_raft_base() has cut them.
+    ExPolygons          area;
+    // The support is cut under the brim, as stock does for the brim of its own object. Otherwise the brim stops at the support.
+    bool                cut;
+};
+
+// Zone where generate_raft_base() cuts the supports of the object under its own brim, object coordinates.
+static ExPolygons own_brim_zone(const PrintObject &object, const ExPolygons &bottom_layer)
+{
+    if (! object.has_brim())
+        return {};
+    const BrimType       brim_type  = object.config().brim_type;
+    const bool           brim_outer = brim_type == btOuterOnly || brim_type == btOuterAndInner;
+    const bool           brim_inner = brim_type == btInnerOnly || brim_type == btOuterAndInner;
+    const float          reach      = scaled<float>(object.config().brim_width.value + object.config().brim_separation.value);
+    const BrimPaintAreas paint      = brim_paint_areas(object);
+    Polygons             zone       = to_polygons(paint.enforced);
+    for (const ExPolygon &ex_poly : bottom_layer) {
+        Polygons holes = ex_poly.holes;
+        polygons_reverse(holes);
+        if (brim_outer)
+            polygons_append(zone, diff(offset(ex_poly.contour, reach, ClipperLib::jtSquare), holes));
+        if (brim_inner)
+            polygons_append(zone, std::move(holes));
+    }
+    return diff_ex(union_ex(zone), paint.blocked);
+}
+
+// Supports with support_material_own_brim are not included, see own_brim_support_areas().
+static std::vector<SupportInBrim> supports_near_other_brims(const Print &print, const std::vector<ExPolygons> &bottom_layers_expolygons)
+{
+    std::vector<SupportInBrim> out;
+    size_t                     num_instances   = 0;
+    bool                       brim_per_object = false;
+    for (const PrintObject *object : print.objects()) {
+        num_instances += object->instances().size();
+        brim_per_object |= object->config().brim_per_object.value;
+    }
+    if (num_instances < 2)
+        return out;
+    // Printed object by object, the brim of a later object can't carry the supports of an earlier one.
+    const bool brim_too_late = print.config().complete_objects && brim_per_object;
+    for (size_t object_idx = 0; object_idx < print.objects().size(); ++ object_idx) {
+        const PrintObject *object = print.objects()[object_idx];
+        if (object->config().support_material_own_brim || object->support_layers().empty())
+            continue;
+        const SupportLayer *layer = object->support_layers().front();
+        if (layer->bottom_z() > EPSILON || layer->support_fills.empty())
+            continue;
+        const ExPolygons area = diff_ex(support_first_layer_area(*layer), own_brim_zone(*object, bottom_layers_expolygons[object_idx]));
+        // The instances share their supports: they can't be cut for one of them only. A raft carries its object, it stays whole.
+        const bool cut = object->instances().size() == 1 && ! object->has_raft() && ! brim_too_late;
+        for (const PrintInstance &instance : object->instances()) {
+            out.push_back({ object, layer, instance.shift, {}, cut });
+            append_and_translate(out.back().area, area, instance);
+        }
+    }
+    return out;
+}
+
+// The parts of the support in the brim area, without the slivers of the round-off.
+static ExPolygons support_under_brim(const SupportInBrim &support, const ExPolygons &brim_area, const float spacing)
+{
+    return opening_ex(intersection_ex(support.area, brim_area), 0.1f * spacing);
+}
+
+// Copies the extrusions to dst without their parts lying in the area.
+static void append_extrusions_outside(const ExtrusionEntitiesPtr &src, const ExPolygons &area, ExtrusionEntityCollection &dst)
+{
+    for (const ExtrusionEntity *entity : src) {
+        if (const auto *collection = dynamic_cast<const ExtrusionEntityCollection*>(entity); collection != nullptr) {
+            auto kept = std::make_unique<ExtrusionEntityCollection>();
+            kept->no_sort = collection->no_sort;
+            append_extrusions_outside(collection->entities, area, *kept);
+            if (! kept->empty())
+                dst.entities.emplace_back(kept.release());
+            continue;
+        }
+        ExtrusionPaths paths;
+        if (const auto *path = dynamic_cast<const ExtrusionPath*>(entity); path != nullptr)
+            paths.emplace_back(*path);
+        else if (const auto *multi_path = dynamic_cast<const ExtrusionMultiPath*>(entity); multi_path != nullptr)
+            paths = multi_path->paths;
+        else if (const auto *loop = dynamic_cast<const ExtrusionLoop*>(entity); loop != nullptr)
+            paths = loop->paths;
+        bool                 touched = false;
+        ExtrusionEntitiesPtr pieces;
+        for (const ExtrusionPath &path : paths) {
+            // The edge of the line stops at the area, not its center.
+            const ExPolygons clip = offset_ex(area, 0.5f * scaled<float>(path.width()));
+            touched |= ! intersection_pl(Polylines{ path.polyline }, clip).empty();
+            for (Polyline &piece : diff_pl(Polylines{ path.polyline }, clip))
+                if (piece.length() > 2. * scaled<double>(path.width()))
+                    pieces.emplace_back(new ExtrusionPath(std::move(piece), path.attributes()));
+        }
+        if (touched)
+            append(dst.entities, std::move(pieces));
+        else
+            dst.entities.emplace_back(entity->clone());
+    }
 }
 
 // Produce brim lines around those objects, that have the brim enabled.
@@ -897,12 +1027,24 @@ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cance
     // printed as brim, made last (a loop filled with lines); the other brim lines stop at it (half a line away).
     // The brim lines also stop at the supports that keep their first layer (in the brim of another object).
     ExPolygons own_brim_pads = own_brim_support_areas(print);
-    if (! own_brim_pads.empty()) {
-        own_brim_pads    = offset_ex(own_brim_pads, 0.5f * float(flow.scaled_spacing()));
-        islands_area_ex  = diff_ex(islands_area_ex, own_brim_pads);
-        rectilinear_ears = diff_ex(rectilinear_ears, own_brim_pads);
-    }
-
+    if (! own_brim_pads.empty())
+        own_brim_pads = offset_ex(own_brim_pads, 0.5f * float(flow.scaled_spacing()));
+    // Supports standing in the brim of another object (fork): cut under the brim at the end, or the brim stops at them.
+    const std::vector<SupportInBrim> supports_in_brim = supports_near_other_brims(print, bottom_layers_expolygons);
+    // width: only the outer ring of the area is printed, see brim_ring().
+    auto trim_area = [&own_brim_pads, &supports_in_brim, &flow](ExPolygons &area, const float width) {
+        const float spacing = float(flow.scaled_spacing());
+        if (! own_brim_pads.empty())
+            area = diff_ex(area, own_brim_pads);
+        ExPolygons keep_out;
+        for (const SupportInBrim &support : supports_in_brim)
+            if (! support.cut)
+                append(keep_out, support_under_brim(support, brim_ring(area, width), spacing));
+        if (! keep_out.empty())
+            area = diff_ex(area, offset_ex(keep_out, 0.5f * spacing));
+    };
+    trim_area(islands_area_ex, 0.f);
+    trim_area(rectilinear_ears, 0.f);
 
     // Brim lines around the islands, clipped by the brim area, ordered and connected.
     auto brim_lines = [&](Polygons islands, const ExPolygons &area_ex, const float max_width) {
@@ -1193,7 +1335,8 @@ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cance
     emit_rectilinear_ears(rectilinear_ears);
 
     const size_t inner_first = brim.entities.size();
-    make_inner_brim(print, top_level_objects_with_brim, bottom_layers_expolygons, paint_zones, own_brim_pads, brim);
+    ExPolygons   inner_area;
+    make_inner_brim(print, top_level_objects_with_brim, bottom_layers_expolygons, paint_zones, trim_area, inner_area, brim);
     // The inner brim (holes, objects inside holes) is made for all objects together: a loop goes with the brim_per_object
     // instance whose first layer outline contains it (the innermost one), so that it is printed with its object.
     for (size_t entity_idx = inner_first; entity_idx < brim.entities.size(); ++ entity_idx) {
@@ -1239,10 +1382,8 @@ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cance
                 object_area = diff_ex(object_area, used_area);
                 object_ears = diff_ex(object_ears, used_area);
             }
-            if (! own_brim_pads.empty()) {
-                object_area = diff_ex(object_area, own_brim_pads);
-                object_ears = diff_ex(object_ears, own_brim_pads);
-            }
+            trim_area(object_area, 0.f);
+            trim_area(object_ears, 0.f);
             const size_t first = brim.entities.size();
             emit_lines(brim_lines(top_level_outer_brim_islands(top_level_objects_with_brim, scaled_resolution, object, instance_idx),
                                   object_area, float(object->config().brim_width.value)));
@@ -1273,6 +1414,21 @@ ExtrusionEntityCollection make_brim(const Print &print, PrintTryCancel try_cance
                 }
                 append(all_area, std::move(pads));
             }
+    }
+
+    // Supports standing in the brim of another object (fork): the brim runs through, they start on it with their second layer.
+    if (! supports_in_brim.empty()) {
+        append(inner_area, all_area);
+        inner_area = union_ex(inner_area);
+        for (const SupportInBrim &support : supports_in_brim)
+            if (support.cut)
+                if (ExPolygons under_brim = support_under_brim(support, inner_area, float(flow.scaled_spacing())); ! under_brim.empty()) {
+                    for (ExPolygon &ex_poly : under_brim)
+                        ex_poly.translate(- support.shift);
+                    ExtrusionEntityCollection &kept = support.layer->support_fills_beside_brim.emplace();
+                    kept.no_sort = support.layer->support_fills.no_sort;
+                    append_extrusions_outside(support.layer->support_fills.entities, under_brim, kept);
+                }
     }
 
     if (! owners.empty())

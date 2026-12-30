@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <functional>
 #include <limits>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -291,6 +292,11 @@ public:
     BoundingBoxes               support_islands_bboxes;
     // Extrusion paths for the support base and for the support interface and contacts.
     ExtrusionEntityCollection   support_fills;
+    // First layer standing in the brim of another object (fork): the support_fills without the lines under that brim. Set by
+    // make_brim(), the support_fills stay whole for the next brim (the objects may be moved without new supports).
+    mutable std::optional<ExtrusionEntityCollection> support_fills_beside_brim;
+    // The extrusions to be printed.
+    const ExtrusionEntityCollection& printed_support_fills() const { return support_fills_beside_brim ? *support_fills_beside_brim : support_fills; }
 
 
     // Is there any valid extrusion assigned to this LayerRegion?

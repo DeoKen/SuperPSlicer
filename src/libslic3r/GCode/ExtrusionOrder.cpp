@@ -356,8 +356,8 @@ std::vector<SupportPath> get_support_extrusions(
     std::optional<Point> &previous_position
 ) {
     if (const SupportLayer &support_layer = *layer_to_print.support_layer;
-        !support_layer.support_fills.entities.empty()) {
-        ExtrusionRole role = support_layer.support_fills.role();
+        !support_layer.printed_support_fills().entities.empty()) {
+        ExtrusionRole role = support_layer.printed_support_fills().role();
         bool has_support = role.is_mixed() || role.is_support_base();
         bool has_interface = role.is_mixed() || role.is_support_interface();
 
@@ -367,13 +367,13 @@ std::vector<SupportPath> get_support_extrusions(
         if (extrude_support || extrude_interface) {
             ExtrusionEntitiesPtr entities_cache;
             const ExtrusionEntitiesPtr &entities = extrude_support && extrude_interface ?
-                support_layer.support_fills.entities :
+                support_layer.printed_support_fills().entities :
                 entities_cache;
             if (!extrude_support || !extrude_interface) {
                 auto role = extrude_support ? ExtrusionRole::SupportMaterial :
                                               ExtrusionRole::SupportMaterialInterface;
-                entities_cache.reserve(support_layer.support_fills.entities.size());
-                for (ExtrusionEntity *ee : support_layer.support_fills.entities)
+                entities_cache.reserve(support_layer.printed_support_fills().entities.size());
+                for (ExtrusionEntity *ee : support_layer.printed_support_fills().entities)
                     if (ee->role() == role)
                         entities_cache.emplace_back(ee);
             }

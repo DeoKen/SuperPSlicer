@@ -1,3 +1,4 @@
+#include <catch2/catch_approx.hpp>
 #include <catch2/catch_test_macros.hpp>
 
 #include <algorithm>
@@ -24,6 +25,7 @@
 
 using namespace Slic3r;
 using namespace Slic3r::Test;
+using Catch::Approx;
 
 // Paint-on brim: brim enforcers / blockers painted on the model (like the support painting).
 
@@ -325,53 +327,137 @@ TEST_CASE("Own brim under the support", "[BrimPaint]") {
     CHECK(! slice_support_next_to_cube("outer_only", false).support_first.empty());
 }
 
-TEST_CASE("Own brim under the support: the brim of another object stops at the support", "[BrimPaint][BrimForeignSupport]") {
-    // The support of the first object (no brim) stands next to the second object, in its 5 mm brim.
-    indexed_triangle_set its   = its_make_cube(10., 10., 10.);
-    indexed_triangle_set plate = its_make_cube(20., 10., 2.);
-    for (Vec3f &v : plate.vertices)
-        v.z() += 10.f;
-    its_merge(its, std::move(plate));
-    // Length of the brim lines lying on the first layer of the support, and of all the brim.
-    auto brim_on_support = [&its](int own_brim, bool brim_per_object) {
-        DynamicPrintConfig config = brim_config("no_brim");
-        config.set_deserialize_strict({ { "support_material", 1 }, { "support_material_auto", 1 }, { "first_layer_height", 0.2 }, { "layer_height", 0.2 },
-                                        { "support_material_own_brim", own_brim }, { "brim_per_object", brim_per_object ? 1 : 0 } });
-        Print print;
-        Model model;
+namespace {
+
+// First object: the cube with a plate, on supports, no brim. Second object: a cube with a 5 mm brim next to the support.
+struct SupportInForeignBrim
+{
+    Print              print;
+    Model              model;
+    DynamicPrintConfig config = brim_config("no_brim");
+
+    explicit SupportInForeignBrim(std::initializer_list<ConfigBase::SetDeserializeItem> options, bool second_copy = false)
+    {
+        indexed_triangle_set its   = its_make_cube(10., 10., 10.);
+        indexed_triangle_set plate = its_make_cube(20., 10., 2.);
+        for (Vec3f &v : plate.vertices)
+            v.z() += 10.f;
+        its_merge(its, std::move(plate));
+        config.set_deserialize_strict({ { "support_material", 1 }, { "support_material_auto", 1 }, { "first_layer_height", 0.2 }, { "layer_height", 0.2 } });
+        config.set_deserialize_strict(options);
         Test::init_print({ TriangleMesh(its), TriangleMesh(its_make_cube(10., 10., 10.)) }, print, model, config);
         model.objects[1]->config.set_deserialize_strict("brim_type", "outer_only");
-        // Next to each other in X: the plate ends 4 mm before the second object (the first layer of the support is 3 mm wider).
+        if (second_copy) {
+            const Vec3d offset = model.objects[0]->instances.front()->get_offset();
+            model.objects[0]->add_instance()->set_offset(offset + Vec3d(0., 50., 0.));
+        }
+        // The plate ends 4 mm before the second object (the first layer of the support is 3 mm wider).
+        this->set_gap(4.);
+    }
+
+    void set_gap(double gap)
+    {
         const BoundingBoxf3 first  = model.objects[0]->instance_bounding_box(0);
         const BoundingBoxf3 second = model.objects[1]->instance_bounding_box(0);
         model.objects[1]->instances.front()->set_offset(model.objects[1]->instances.front()->get_offset() +
-            Vec3d(first.max.x() + 4. - second.min.x(), first.min.y() - second.min.y(), 0.));
+            Vec3d(first.max.x() + gap - second.min.x(), first.min.y() - second.min.y(), 0.));
         print.apply(model, config);
-        const std::vector<Linef> moves = brim_moves(Test::gcode(print));
-        const PrintObject       *object = print.objects().front();
+    }
+
+    // First layer, mm: the brim, the brim lying on the support islands of the first copy, the support, the support closer to
+    // a brim line than they can be side by side.
+    struct Lengths { double brim = 0., brim_on_support = 0., support = 0., support_on_brim = 0.; std::string gcode; };
+    Lengths slice()
+    {
+        Lengths out;
+        out.gcode = Test::gcode(print);
+        const PrintObject *object = print.objects().front();
         REQUIRE(! object->support_layers().empty());
         REQUIRE(object->support_layers().front()->bottom_z() < EPSILON);
-        ExPolygons support = object->support_layers().front()->support_islands;
-        REQUIRE(! support.empty());
-        for (ExPolygon &island : support)
+        ExPolygons islands = object->support_layers().front()->support_islands;
+        for (ExPolygon &island : islands)
             island.translate(object->instances().front().shift);
-        double on_support = 0., all = 0.;
-        for (const Linef &l : moves) {
-            const Polyline pl{ Point::new_scale(l.a.x(), l.a.y()), Point::new_scale(l.b.x(), l.b.y()) };
-            all += unscaled(pl.length());
-            for (const Polyline &piece : intersection_pl(Polylines{ pl }, support))
-                on_support += unscaled(piece.length());
-        }
-        return std::make_pair(on_support, all);
-    };
-    for (bool brim_per_object : { false, true }) {
-        INFO("brim per object " << brim_per_object);
-        const auto [on, on_all] = brim_on_support(1, brim_per_object);
-        CHECK(on < 0.1);
-        CHECK(on_all > 100.);
+        Polylines   brim, support;
+        std::string type;
+        GCodeReader parser;
+        parser.parse_buffer(out.gcode, [&](GCodeReader &self, const GCodeReader::GCodeLine &line) {
+            if (boost::starts_with(line.raw(), ";TYPE:"))
+                type = line.raw().substr(6);
+            else if (line.cmd_is("G1") && line.dist_XY(self) > 0 && line.dist_E(self) > 0 && std::abs(self.z() - 0.2) < EPSILON) {
+                const Polyline pl{ Point::new_scale(self.x(), self.y()), Point::new_scale(line.new_X(self), line.new_Y(self)) };
+                if (type == "Skirt/Brim")
+                    brim.emplace_back(pl);
+                else if (type == "Support material" || type == "Support material interface")
+                    support.emplace_back(pl);
+            }
+        });
+        // A raft has no islands.
+        if (islands.empty())
+            islands = closing_ex(offset(support, scaled<float>(0.2)), scaled<float>(2.));
+        REQUIRE(! islands.empty());
+        auto length = [](const Polylines &polylines) {
+            double sum = 0.;
+            for (const Polyline &pl : polylines)
+                sum += unscaled(pl.length());
+            return sum;
+        };
+        out.brim            = length(brim);
+        out.support         = length(support);
+        out.brim_on_support = length(intersection_pl(brim, islands));
+        out.support_on_brim = brim.empty() ? 0. : length(intersection_pl(support, union_ex(offset(brim, scaled<float>(0.2)))));
+        return out;
     }
-    // Off: stock, the brim is printed over the support (the test shape is one where it matters).
-    CHECK(brim_on_support(0, false).first > 10.);
+};
+
+} // namespace
+
+TEST_CASE("Own brim under the support: the brim of another object stops at the support", "[BrimPaint][BrimForeignSupport]") {
+    for (int brim_per_object : { 0, 1 }) {
+        INFO("brim per object " << brim_per_object);
+        const auto on = SupportInForeignBrim({ { "support_material_own_brim", 1 }, { "brim_per_object", brim_per_object } }).slice();
+        CHECK(on.brim_on_support < 0.1);
+        CHECK(on.support_on_brim < 0.1);
+        CHECK(on.brim > 100.);
+    }
+}
+
+TEST_CASE("Support in the brim of another object: cut under the brim", "[BrimPaint][BrimForeignSupport]") {
+    for (int brim_per_object : { 0, 1 }) {
+        INFO("brim per object " << brim_per_object);
+        SupportInForeignBrim near({ { "brim_per_object", brim_per_object } });
+        const auto cut = near.slice();
+        // The brim runs through where the support would be, the rest of the support is printed.
+        CHECK(cut.brim_on_support > 10.);
+        CHECK(cut.support_on_brim < 0.1);
+        CHECK(cut.support > 10.);
+        // Slicing again gives the same. Moved apart, the support is whole again (it is not generated again for that) and the
+        // brim as long as before: it had not been cut.
+        CHECK(near.slice().support == Approx(cut.support));
+        near.set_gap(30.);
+        const auto apart = near.slice();
+        CHECK(apart.support > cut.support + 10.);
+        CHECK(apart.support_on_brim < 0.1);
+        CHECK(apart.brim == Approx(cut.brim).epsilon(0.01));
+        // And back.
+        near.set_gap(4.);
+        const auto back = near.slice();
+        CHECK(back.support == Approx(cut.support).epsilon(0.01));
+        CHECK(back.support_on_brim < 0.1);
+    }
+}
+
+TEST_CASE("Support in the brim of another object: the brim stops at supports that can't be cut", "[BrimPaint][BrimForeignSupport]") {
+    SECTION("copies share their supports") {
+        const auto m = SupportInForeignBrim({}, true).slice();
+        CHECK(m.brim_on_support < 0.1);
+        CHECK(m.support_on_brim < 0.1);
+        CHECK(m.brim > 100.);
+    }
+    SECTION("raft") {
+        const auto m = SupportInForeignBrim({ { "raft_layers", 2 } }).slice();
+        CHECK(m.brim_on_support < 0.1);
+        CHECK(m.support_on_brim < 0.1);
+    }
 }
 
 TEST_CASE("Paint-on brim: blocker in a hole removes the inner brim there", "[BrimPaint]") {

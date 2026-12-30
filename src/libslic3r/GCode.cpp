@@ -1869,7 +1869,7 @@ void GCodeGenerator::smooth_path_interpolate(
         }
     }
     if (const SupportLayer *layer = object_layer_to_print.support_layer; layer)
-        out.interpolate_add(layer->support_fills, params);
+        out.interpolate_add(layer->printed_support_fills(), params);
 }
 
 // Process all layers of all objects (non-sequential mode) with a parallel pipeline:

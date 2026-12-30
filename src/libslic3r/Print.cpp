@@ -1044,6 +1044,10 @@ void Print::process()
 
         m_brim.clear();
         m_brim_owners.clear();
+        // Set again by make_brim().
+        for (const PrintObject *object : m_objects)
+            for (const SupportLayer *layer : object->support_layers())
+                layer->support_fills_beside_brim.reset();
         m_first_layer_convex_hull.points.clear();
         if (this->has_brim()) {
             Polygons islands_area;

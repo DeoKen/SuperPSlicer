@@ -1536,7 +1536,12 @@ supports too (fork fix, 2026-12-30: before, it was printed through them, e.g. tw
 support of one stands in the brim of the other).
 
 Off (default, stock): the first layer of these supports is cut where it overlaps the brim (there the support starts on
-the brim, on its second layer) and the rest of it is printed as support (raft first layer density).
+the brim, on its second layer) and the rest of it is printed as support (raft first layer density). Stock does this only
+for the brim of the support's own object. The fork does it for the brim of another object too (2026-12-30, wanted by the user):
+the brim runs through and the support starts on it; stock prints both on the same spot. The brim stops at the support
+instead, half a line away, where the support can't be cut: an object with several copies (they share their supports),
+an object on a raft, and printing object by object with "Brim per object" (the brim would come too late). **This changes
+the first layer with default settings, only where a brim meets the support of another object.**
 
 **Settings.** `support_material_own_brim` "Own brim under the support" (Print Settings > Support material > Options
 for support material and raft, per object too): off by default (stock output).
@@ -1553,12 +1558,19 @@ for support material and raft, per object too): off by default (stock output).
   `make_brim()` can see that they stand in another object's brim. The pads are printed last, whole, with the
   rectilinear ears' fill (a loop and lines); a pad belongs to its object's brim with brim per object and counts in the
   first layer area (skirt). The supports change invalidates the brim, as stock.
+- Off, brim of another object: `supports_near_other_brims()` lists the supports standing on the bed, without the zone of
+  their own brim, which `generate_raft_base()` has cut. Those that can't be cut are taken out of the brim areas
+  (`trim_area()`), only where they overlap. At the end of `make_brim()` the others are cut: the lines of the first support
+  layer without their parts under the brim go to `SupportLayer::support_fills_beside_brim`, which the G-code export prints
+  instead of `support_fills`. These stay whole, because moving an object makes a new brim but no new supports.
 
 **How to test.** `fff_print_tests "[BrimPaint]"` "Own brim under the support": a cube with a plate overhanging 10 mm
 next to it (brim 5 mm). On, with the outer brim or the brim painted all around: no support on the first layer, every
 line of the support's second layer lies on brim lines; without a brim the support keeps its first layer. Off: stock (the
 support's first layer kept past the brim). `"[BrimForeignSupport]"`: a support of an object without a brim standing in the
-brim of another object: no brim line on it, with the shared brim and with brim per object.
+brim of another object. On: no brim line on it, with the shared brim and with brim per object. Off: the brim is as long as
+without the support, no support line on it, the rest of the support is printed, and moving the object away and back gives the
+whole support and the cut one again. Copies and rafts: no brim line on the support.
 Manually: a part with supports next to it and a brim, Preview layer 1 with the option on and off.
 
 ---
